@@ -167,6 +167,90 @@ export interface ApiError {
   error: string;
 }
 
+export type SimStatusMode = typeof SimStatusMode[keyof typeof SimStatusMode];
+
+
+export const SimStatusMode = {
+  simulation: 'simulation',
+  sitl: 'sitl',
+  real: 'real',
+} as const;
+
+export type SimStatusFlightPattern = typeof SimStatusFlightPattern[keyof typeof SimStatusFlightPattern];
+
+
+export const SimStatusFlightPattern = {
+  patrol: 'patrol',
+  circle: 'circle',
+  grid: 'grid',
+  hover: 'hover',
+} as const;
+
+export interface SimStatus {
+  running: boolean;
+  mode: SimStatusMode;
+  flightPattern: SimStatusFlightPattern;
+  sitlConnected: boolean;
+  /** @nullable */
+  sitlHost?: string | null;
+  /** @nullable */
+  sitlPort?: number | null;
+  mavlinkListening: boolean;
+  mavlinkPort: number;
+  detectionLoopEnabled: boolean;
+  detectionIntervalSeconds: number;
+  tickRateHz: number;
+  uptimeSeconds: number;
+  wsClientsConnected: number;
+}
+
+export type SimConfigFlightPattern = typeof SimConfigFlightPattern[keyof typeof SimConfigFlightPattern];
+
+
+export const SimConfigFlightPattern = {
+  patrol: 'patrol',
+  circle: 'circle',
+  grid: 'grid',
+  hover: 'hover',
+} as const;
+
+export interface SimConfig {
+  flightPattern?: SimConfigFlightPattern;
+  /** Cruise speed in metres per second */
+  speedMs?: number;
+  /** Target altitude in metres */
+  altitudeM?: number;
+  /** @nullable */
+  circleCenterLat?: number | null;
+  /** @nullable */
+  circleCenterLng?: number | null;
+  circleRadiusM?: number;
+  /** @nullable */
+  gridOriginLat?: number | null;
+  /** @nullable */
+  gridOriginLng?: number | null;
+  gridWidthM?: number;
+  gridHeightM?: number;
+  gridLaneSpacingM?: number;
+  detectionLoopEnabled?: boolean;
+  detectionIntervalSeconds?: number;
+  batteryDrainRatePerMin?: number;
+  mavlinkPort?: number;
+}
+
+export interface SimWaypoint {
+  lat: number;
+  lng: number;
+  /** @nullable */
+  altitudeM?: number | null;
+  /** @nullable */
+  label?: string | null;
+}
+
+export interface SimWaypointList {
+  waypoints: SimWaypoint[];
+}
+
 export type ListDetectionsParams = {
 limit?: number;
 /**

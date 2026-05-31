@@ -13,6 +13,8 @@ tags:
     description: Wild hog detection operations
   - name: drone
     description: Drone command and telemetry operations
+  - name: simulation
+    description: Drone simulation and SITL bridge control
 paths:
   /healthz:
     get:
@@ -186,6 +188,105 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Session"
+
+  /sim/status:
+    get:
+      operationId: getSimStatus
+      tags: [simulation]
+      summary: Get simulation and SITL bridge status
+      responses:
+        "200":
+          description: Simulation status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimStatus"
+
+  /sim/start:
+    post:
+      operationId: startSim
+      tags: [simulation]
+      summary: Start the drone simulator
+      responses:
+        "200":
+          description: Started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimStatus"
+
+  /sim/stop:
+    post:
+      operationId: stopSim
+      tags: [simulation]
+      summary: Stop the drone simulator
+      responses:
+        "200":
+          description: Stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimStatus"
+
+  /sim/config:
+    get:
+      operationId: getSimConfig
+      tags: [simulation]
+      summary: Get current simulation configuration
+      responses:
+        "200":
+          description: Config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimConfig"
+    put:
+      operationId: updateSimConfig
+      tags: [simulation]
+      summary: Update simulation configuration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimConfig"
+      responses:
+        "200":
+          description: Updated config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimConfig"
+
+  /sim/waypoints:
+    get:
+      operationId: getSimWaypoints
+      tags: [simulation]
+      summary: Get current patrol waypoints
+      responses:
+        "200":
+          description: Waypoint list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimWaypointList"
+    put:
+      operationId: setSimWaypoints
+      tags: [simulation]
+      summary: Set patrol waypoints
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimWaypointList"
+      responses:
+        "200":
+          description: Updated waypoint list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimWaypointList"
 
   /sessions/{id}:
     patch:
@@ -425,3 +526,109 @@ components:
           type: string
       required:
         - error
+
+    SimStatus:
+      type: object
+      properties:
+        running:
+          type: boolean
+        mode:
+          type: string
+          enum: [simulation, sitl, real]
+        flightPattern:
+          type: string
+          enum: [patrol, circle, grid, hover]
+        sitlConnected:
+          type: boolean
+        sitlHost:
+          type: ["string", "null"]
+        sitlPort:
+          type: ["integer", "null"]
+        mavlinkListening:
+          type: boolean
+        mavlinkPort:
+          type: integer
+        detectionLoopEnabled:
+          type: boolean
+        detectionIntervalSeconds:
+          type: integer
+        tickRateHz:
+          type: number
+        uptimeSeconds:
+          type: number
+        wsClientsConnected:
+          type: integer
+      required:
+        - running
+        - mode
+        - flightPattern
+        - sitlConnected
+        - mavlinkListening
+        - mavlinkPort
+        - detectionLoopEnabled
+        - detectionIntervalSeconds
+        - tickRateHz
+        - uptimeSeconds
+        - wsClientsConnected
+
+    SimConfig:
+      type: object
+      properties:
+        flightPattern:
+          type: string
+          enum: [patrol, circle, grid, hover]
+        speedMs:
+          type: number
+          description: Cruise speed in metres per second
+        altitudeM:
+          type: number
+          description: Target altitude in metres
+        circleCenterLat:
+          type: ["number", "null"]
+        circleCenterLng:
+          type: ["number", "null"]
+        circleRadiusM:
+          type: number
+        gridOriginLat:
+          type: ["number", "null"]
+        gridOriginLng:
+          type: ["number", "null"]
+        gridWidthM:
+          type: number
+        gridHeightM:
+          type: number
+        gridLaneSpacingM:
+          type: number
+        detectionLoopEnabled:
+          type: boolean
+        detectionIntervalSeconds:
+          type: integer
+        batteryDrainRatePerMin:
+          type: number
+        mavlinkPort:
+          type: integer
+
+    SimWaypoint:
+      type: object
+      properties:
+        lat:
+          type: number
+        lng:
+          type: number
+        altitudeM:
+          type: ["number", "null"]
+        label:
+          type: ["string", "null"]
+      required:
+        - lat
+        - lng
+
+    SimWaypointList:
+      type: object
+      properties:
+        waypoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/SimWaypoint"
+      required:
+        - waypoints

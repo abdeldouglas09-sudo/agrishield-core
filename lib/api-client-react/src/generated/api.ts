@@ -31,7 +31,10 @@ import type {
   ListDetectionsParams,
   Session,
   SessionInput,
-  SessionUpdate
+  SessionUpdate,
+  SimConfig,
+  SimStatus,
+  SimWaypointList
 } from './api.schemas';
 
 import { customFetch } from '../custom-fetch';
@@ -804,6 +807,519 @@ export const useCreateSession = <TError = ErrorType<unknown>,
         TContext
       > => {
       return useMutation(getCreateSessionMutationOptions(options));
+    }
+
+export const getGetSimStatusUrl = () => {
+
+
+
+
+  return `/api/sim/status`
+}
+
+/**
+ * @summary Get simulation and SITL bridge status
+ */
+export const getSimStatus = async ( options?: RequestInit): Promise<SimStatus> => {
+
+  return customFetch<SimStatus>(getGetSimStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetSimStatusQueryKey = () => {
+    return [
+    `/api/sim/status`
+    ] as const;
+    }
+
+
+export const getGetSimStatusQueryOptions = <TData = Awaited<ReturnType<typeof getSimStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSimStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSimStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSimStatus>>> = ({ signal }) => getSimStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getSimStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetSimStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getSimStatus>>>
+export type GetSimStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Get simulation and SITL bridge status
+ */
+
+export function useGetSimStatus<TData = Awaited<ReturnType<typeof getSimStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSimStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetSimStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getStartSimUrl = () => {
+
+
+
+
+  return `/api/sim/start`
+}
+
+/**
+ * @summary Start the drone simulator
+ */
+export const startSim = async ( options?: RequestInit): Promise<SimStatus> => {
+
+  return customFetch<SimStatus>(getStartSimUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getStartSimMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSim>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof startSim>>, TError,void, TContext> => {
+
+const mutationKey = ['startSim'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof startSim>>, void> = () => {
+
+
+          return  startSim(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StartSimMutationResult = NonNullable<Awaited<ReturnType<typeof startSim>>>
+
+    export type StartSimMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Start the drone simulator
+ */
+export const useStartSim = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startSim>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof startSim>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getStartSimMutationOptions(options));
+    }
+
+export const getStopSimUrl = () => {
+
+
+
+
+  return `/api/sim/stop`
+}
+
+/**
+ * @summary Stop the drone simulator
+ */
+export const stopSim = async ( options?: RequestInit): Promise<SimStatus> => {
+
+  return customFetch<SimStatus>(getStopSimUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getStopSimMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof stopSim>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof stopSim>>, TError,void, TContext> => {
+
+const mutationKey = ['stopSim'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof stopSim>>, void> = () => {
+
+
+          return  stopSim(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type StopSimMutationResult = NonNullable<Awaited<ReturnType<typeof stopSim>>>
+
+    export type StopSimMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Stop the drone simulator
+ */
+export const useStopSim = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof stopSim>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof stopSim>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getStopSimMutationOptions(options));
+    }
+
+export const getGetSimConfigUrl = () => {
+
+
+
+
+  return `/api/sim/config`
+}
+
+/**
+ * @summary Get current simulation configuration
+ */
+export const getSimConfig = async ( options?: RequestInit): Promise<SimConfig> => {
+
+  return customFetch<SimConfig>(getGetSimConfigUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetSimConfigQueryKey = () => {
+    return [
+    `/api/sim/config`
+    ] as const;
+    }
+
+
+export const getGetSimConfigQueryOptions = <TData = Awaited<ReturnType<typeof getSimConfig>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSimConfig>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSimConfigQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSimConfig>>> = ({ signal }) => getSimConfig({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getSimConfig>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetSimConfigQueryResult = NonNullable<Awaited<ReturnType<typeof getSimConfig>>>
+export type GetSimConfigQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Get current simulation configuration
+ */
+
+export function useGetSimConfig<TData = Awaited<ReturnType<typeof getSimConfig>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSimConfig>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetSimConfigQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getUpdateSimConfigUrl = () => {
+
+
+
+
+  return `/api/sim/config`
+}
+
+/**
+ * @summary Update simulation configuration
+ */
+export const updateSimConfig = async (simConfig: SimConfig, options?: RequestInit): Promise<SimConfig> => {
+
+  return customFetch<SimConfig>(getUpdateSimConfigUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      simConfig,)
+  }
+);}
+
+
+
+
+export const getUpdateSimConfigMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateSimConfig>>, TError,{data: BodyType<SimConfig>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateSimConfig>>, TError,{data: BodyType<SimConfig>}, TContext> => {
+
+const mutationKey = ['updateSimConfig'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateSimConfig>>, {data: BodyType<SimConfig>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  updateSimConfig(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateSimConfigMutationResult = NonNullable<Awaited<ReturnType<typeof updateSimConfig>>>
+    export type UpdateSimConfigMutationBody = BodyType<SimConfig>
+    export type UpdateSimConfigMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Update simulation configuration
+ */
+export const useUpdateSimConfig = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateSimConfig>>, TError,{data: BodyType<SimConfig>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateSimConfig>>,
+        TError,
+        {data: BodyType<SimConfig>},
+        TContext
+      > => {
+      return useMutation(getUpdateSimConfigMutationOptions(options));
+    }
+
+export const getGetSimWaypointsUrl = () => {
+
+
+
+
+  return `/api/sim/waypoints`
+}
+
+/**
+ * @summary Get current patrol waypoints
+ */
+export const getSimWaypoints = async ( options?: RequestInit): Promise<SimWaypointList> => {
+
+  return customFetch<SimWaypointList>(getGetSimWaypointsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetSimWaypointsQueryKey = () => {
+    return [
+    `/api/sim/waypoints`
+    ] as const;
+    }
+
+
+export const getGetSimWaypointsQueryOptions = <TData = Awaited<ReturnType<typeof getSimWaypoints>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSimWaypoints>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSimWaypointsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSimWaypoints>>> = ({ signal }) => getSimWaypoints({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getSimWaypoints>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetSimWaypointsQueryResult = NonNullable<Awaited<ReturnType<typeof getSimWaypoints>>>
+export type GetSimWaypointsQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Get current patrol waypoints
+ */
+
+export function useGetSimWaypoints<TData = Awaited<ReturnType<typeof getSimWaypoints>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSimWaypoints>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetSimWaypointsQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getSetSimWaypointsUrl = () => {
+
+
+
+
+  return `/api/sim/waypoints`
+}
+
+/**
+ * @summary Set patrol waypoints
+ */
+export const setSimWaypoints = async (simWaypointList: SimWaypointList, options?: RequestInit): Promise<SimWaypointList> => {
+
+  return customFetch<SimWaypointList>(getSetSimWaypointsUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      simWaypointList,)
+  }
+);}
+
+
+
+
+export const getSetSimWaypointsMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setSimWaypoints>>, TError,{data: BodyType<SimWaypointList>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof setSimWaypoints>>, TError,{data: BodyType<SimWaypointList>}, TContext> => {
+
+const mutationKey = ['setSimWaypoints'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof setSimWaypoints>>, {data: BodyType<SimWaypointList>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  setSimWaypoints(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SetSimWaypointsMutationResult = NonNullable<Awaited<ReturnType<typeof setSimWaypoints>>>
+    export type SetSimWaypointsMutationBody = BodyType<SimWaypointList>
+    export type SetSimWaypointsMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Set patrol waypoints
+ */
+export const useSetSimWaypoints = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof setSimWaypoints>>, TError,{data: BodyType<SimWaypointList>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof setSimWaypoints>>,
+        TError,
+        {data: BodyType<SimWaypointList>},
+        TContext
+      > => {
+      return useMutation(getSetSimWaypointsMutationOptions(options));
     }
 
 export const getUpdateSessionUrl = (id: number,) => {

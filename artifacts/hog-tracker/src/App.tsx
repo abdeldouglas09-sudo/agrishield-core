@@ -10,6 +10,7 @@ import History from "@/pages/history";
 import Sessions from "@/pages/sessions";
 import Drone from "@/pages/drone";
 import MapPage from "@/pages/map";
+import SimulationPage from "@/pages/simulation";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -30,6 +31,7 @@ function Router() {
         <Route path="/sessions" component={Sessions} />
         <Route path="/drone" component={Drone} />
         <Route path="/map" component={MapPage} />
+        <Route path="/simulation" component={SimulationPage} />
         <Route component={NotFound} />
       </Switch>
     </AppLayout>

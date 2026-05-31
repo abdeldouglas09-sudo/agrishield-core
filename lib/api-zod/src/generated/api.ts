@@ -170,6 +170,163 @@ export const CreateSessionBody = zod.object({
 
 
 /**
+ * @summary Get simulation and SITL bridge status
+ */
+export const GetSimStatusResponse = zod.object({
+  "running": zod.boolean(),
+  "mode": zod.enum(['simulation', 'sitl', 'real']),
+  "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']),
+  "sitlConnected": zod.boolean(),
+  "sitlHost": zod.string().nullish(),
+  "sitlPort": zod.number().nullish(),
+  "mavlinkListening": zod.boolean(),
+  "mavlinkPort": zod.number(),
+  "detectionLoopEnabled": zod.boolean(),
+  "detectionIntervalSeconds": zod.number(),
+  "tickRateHz": zod.number(),
+  "uptimeSeconds": zod.number(),
+  "wsClientsConnected": zod.number()
+})
+
+
+/**
+ * @summary Start the drone simulator
+ */
+export const StartSimResponse = zod.object({
+  "running": zod.boolean(),
+  "mode": zod.enum(['simulation', 'sitl', 'real']),
+  "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']),
+  "sitlConnected": zod.boolean(),
+  "sitlHost": zod.string().nullish(),
+  "sitlPort": zod.number().nullish(),
+  "mavlinkListening": zod.boolean(),
+  "mavlinkPort": zod.number(),
+  "detectionLoopEnabled": zod.boolean(),
+  "detectionIntervalSeconds": zod.number(),
+  "tickRateHz": zod.number(),
+  "uptimeSeconds": zod.number(),
+  "wsClientsConnected": zod.number()
+})
+
+
+/**
+ * @summary Stop the drone simulator
+ */
+export const StopSimResponse = zod.object({
+  "running": zod.boolean(),
+  "mode": zod.enum(['simulation', 'sitl', 'real']),
+  "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']),
+  "sitlConnected": zod.boolean(),
+  "sitlHost": zod.string().nullish(),
+  "sitlPort": zod.number().nullish(),
+  "mavlinkListening": zod.boolean(),
+  "mavlinkPort": zod.number(),
+  "detectionLoopEnabled": zod.boolean(),
+  "detectionIntervalSeconds": zod.number(),
+  "tickRateHz": zod.number(),
+  "uptimeSeconds": zod.number(),
+  "wsClientsConnected": zod.number()
+})
+
+
+/**
+ * @summary Get current simulation configuration
+ */
+export const GetSimConfigResponse = zod.object({
+  "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']).optional(),
+  "speedMs": zod.number().optional().describe('Cruise speed in metres per second'),
+  "altitudeM": zod.number().optional().describe('Target altitude in metres'),
+  "circleCenterLat": zod.number().nullish(),
+  "circleCenterLng": zod.number().nullish(),
+  "circleRadiusM": zod.number().optional(),
+  "gridOriginLat": zod.number().nullish(),
+  "gridOriginLng": zod.number().nullish(),
+  "gridWidthM": zod.number().optional(),
+  "gridHeightM": zod.number().optional(),
+  "gridLaneSpacingM": zod.number().optional(),
+  "detectionLoopEnabled": zod.boolean().optional(),
+  "detectionIntervalSeconds": zod.number().optional(),
+  "batteryDrainRatePerMin": zod.number().optional(),
+  "mavlinkPort": zod.number().optional()
+})
+
+
+/**
+ * @summary Update simulation configuration
+ */
+export const UpdateSimConfigBody = zod.object({
+  "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']).optional(),
+  "speedMs": zod.number().optional().describe('Cruise speed in metres per second'),
+  "altitudeM": zod.number().optional().describe('Target altitude in metres'),
+  "circleCenterLat": zod.number().nullish(),
+  "circleCenterLng": zod.number().nullish(),
+  "circleRadiusM": zod.number().optional(),
+  "gridOriginLat": zod.number().nullish(),
+  "gridOriginLng": zod.number().nullish(),
+  "gridWidthM": zod.number().optional(),
+  "gridHeightM": zod.number().optional(),
+  "gridLaneSpacingM": zod.number().optional(),
+  "detectionLoopEnabled": zod.boolean().optional(),
+  "detectionIntervalSeconds": zod.number().optional(),
+  "batteryDrainRatePerMin": zod.number().optional(),
+  "mavlinkPort": zod.number().optional()
+})
+
+export const UpdateSimConfigResponse = zod.object({
+  "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']).optional(),
+  "speedMs": zod.number().optional().describe('Cruise speed in metres per second'),
+  "altitudeM": zod.number().optional().describe('Target altitude in metres'),
+  "circleCenterLat": zod.number().nullish(),
+  "circleCenterLng": zod.number().nullish(),
+  "circleRadiusM": zod.number().optional(),
+  "gridOriginLat": zod.number().nullish(),
+  "gridOriginLng": zod.number().nullish(),
+  "gridWidthM": zod.number().optional(),
+  "gridHeightM": zod.number().optional(),
+  "gridLaneSpacingM": zod.number().optional(),
+  "detectionLoopEnabled": zod.boolean().optional(),
+  "detectionIntervalSeconds": zod.number().optional(),
+  "batteryDrainRatePerMin": zod.number().optional(),
+  "mavlinkPort": zod.number().optional()
+})
+
+
+/**
+ * @summary Get current patrol waypoints
+ */
+export const GetSimWaypointsResponse = zod.object({
+  "waypoints": zod.array(zod.object({
+  "lat": zod.number(),
+  "lng": zod.number(),
+  "altitudeM": zod.number().nullish(),
+  "label": zod.string().nullish()
+}))
+})
+
+
+/**
+ * @summary Set patrol waypoints
+ */
+export const SetSimWaypointsBody = zod.object({
+  "waypoints": zod.array(zod.object({
+  "lat": zod.number(),
+  "lng": zod.number(),
+  "altitudeM": zod.number().nullish(),
+  "label": zod.string().nullish()
+}))
+})
+
+export const SetSimWaypointsResponse = zod.object({
+  "waypoints": zod.array(zod.object({
+  "lat": zod.number(),
+  "lng": zod.number(),
+  "altitudeM": zod.number().nullish(),
+  "label": zod.string().nullish()
+}))
+})
+
+
+/**
  * @summary Update a session (e.g. end it)
  */
 export const UpdateSessionParams = zod.object({
