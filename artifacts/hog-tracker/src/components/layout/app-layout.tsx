@@ -1,5 +1,5 @@
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, Crosshair, History, List, RadioTower, Activity } from "lucide-react";
+import { LayoutDashboard, Crosshair, History, List, RadioTower, Activity, Map } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface AppLayoutProps {
@@ -15,6 +15,7 @@ export function AppLayout({ children }: AppLayoutProps) {
     { href: "/detect", label: "Detection Lab", icon: Crosshair },
     { href: "/history", label: "History", icon: History },
     { href: "/sessions", label: "Sessions", icon: List },
+    { href: "/map", label: "Live Map", icon: Map },
   ];
 
   return (
