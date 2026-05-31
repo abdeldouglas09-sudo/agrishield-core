@@ -15,6 +15,8 @@ tags:
     description: Drone command and telemetry operations
   - name: simulation
     description: Drone simulation and SITL bridge control
+  - name: cameras
+    description: Surveillance camera management and AI analysis
 paths:
   /healthz:
     get:
@@ -188,6 +190,157 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Session"
+
+  /cameras:
+    get:
+      operationId: listCameras
+      tags: [cameras]
+      summary: List all surveillance cameras
+      responses:
+        "200":
+          description: Camera list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Camera"
+    post:
+      operationId: createCamera
+      tags: [cameras]
+      summary: Register a new camera feed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCameraBody"
+      responses:
+        "201":
+          description: Camera created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Camera"
+
+  /cameras/{id}:
+    get:
+      operationId: getCamera
+      tags: [cameras]
+      summary: Get a single camera
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Camera
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Camera"
+    patch:
+      operationId: updateCamera
+      tags: [cameras]
+      summary: Update camera settings
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCameraBody"
+      responses:
+        "200":
+          description: Updated camera
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Camera"
+    delete:
+      operationId: deleteCamera
+      tags: [cameras]
+      summary: Remove a camera
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Deleted
+
+  /cameras/{id}/snapshot:
+    post:
+      operationId: captureSnapshot
+      tags: [cameras]
+      summary: Capture a live snapshot from the camera
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Captured snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraSnapshot"
+
+  /cameras/{id}/analyze:
+    post:
+      operationId: analyzeCamera
+      tags: [cameras]
+      summary: Capture snapshot and run AI hog detection
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detection result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Detection"
+
+  /cameras/{id}/detections:
+    get:
+      operationId: listCameraDetections
+      tags: [cameras]
+      summary: List detections for a specific camera
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Detection list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Detection"
 
   /sim/status:
     get:
@@ -366,6 +519,110 @@ components:
         - boundingBoxes
         - aiAnalysis
         - createdAt
+
+    Camera:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        streamUrl:
+          type: string
+        streamType:
+          type: string
+          enum: [rtsp, mjpeg, http_snapshot, simulated]
+        latitude:
+          type: ["number", "null"]
+        longitude:
+          type: ["number", "null"]
+        locationLabel:
+          type: ["string", "null"]
+        isActive:
+          type: boolean
+        notes:
+          type: ["string", "null"]
+        lastSnapshotAt:
+          type: ["string", "null"]
+          format: date-time
+        lastSnapshotBase64:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - name
+        - streamUrl
+        - streamType
+        - isActive
+        - createdAt
+
+    CreateCameraBody:
+      type: object
+      properties:
+        name:
+          type: string
+        streamUrl:
+          type: string
+        streamType:
+          type: string
+          enum: [rtsp, mjpeg, http_snapshot, simulated]
+        latitude:
+          type: ["number", "null"]
+        longitude:
+          type: ["number", "null"]
+        locationLabel:
+          type: ["string", "null"]
+        isActive:
+          type: boolean
+        notes:
+          type: ["string", "null"]
+      required:
+        - name
+        - streamUrl
+
+    UpdateCameraBody:
+      type: object
+      properties:
+        name:
+          type: string
+        streamUrl:
+          type: string
+        streamType:
+          type: string
+          enum: [rtsp, mjpeg, http_snapshot, simulated]
+        latitude:
+          type: ["number", "null"]
+        longitude:
+          type: ["number", "null"]
+        locationLabel:
+          type: ["string", "null"]
+        isActive:
+          type: boolean
+        notes:
+          type: ["string", "null"]
+
+    CameraSnapshot:
+      type: object
+      properties:
+        cameraId:
+          type: integer
+        imageBase64:
+          type: string
+        mimeType:
+          type: string
+        capturedAt:
+          type: string
+          format: date-time
+        source:
+          type: string
+      required:
+        - cameraId
+        - imageBase64
+        - mimeType
+        - capturedAt
+        - source
 
     DetectionInput:
       type: object

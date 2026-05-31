@@ -5,6 +5,8 @@ import { z } from "zod/v4";
 export const detectionsTable = pgTable("detections", {
   id: serial("id").primaryKey(),
   sessionId: integer("session_id"),
+  cameraId: integer("camera_id"),
+  sourceType: text("source_type").notNull().default("drone"),
   imageBase64: text("image_base64"),
   imageUrl: text("image_url"),
   hogsDetected: boolean("hogs_detected").notNull().default(false),

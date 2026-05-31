@@ -7,6 +7,11 @@
  */
 
 export * from './apiError';
+export * from './camera';
+export * from './cameraSnapshot';
+export * from './cameraStreamType';
+export * from './createCameraBody';
+export * from './createCameraBodyStreamType';
 export * from './detection';
 export * from './detectionInput';
 export * from './detectionStats';
@@ -17,6 +22,7 @@ export * from './droneCommandStatus';
 export * from './droneStatus';
 export * from './droneStatusTrackingMode';
 export * from './healthStatus';
+export * from './listCameraDetectionsParams';
 export * from './listDetectionsParams';
 export * from './session';
 export * from './sessionInput';
@@ -30,3 +36,5 @@ export * from './simStatusFlightPattern';
 export * from './simStatusMode';
 export * from './simWaypoint';
 export * from './simWaypointList';
+export * from './updateCameraBody';
+export * from './updateCameraBodyStreamType';

@@ -36,6 +36,95 @@ export interface Detection {
   createdAt: string;
 }
 
+export type CameraStreamType = typeof CameraStreamType[keyof typeof CameraStreamType];
+
+
+export const CameraStreamType = {
+  rtsp: 'rtsp',
+  mjpeg: 'mjpeg',
+  http_snapshot: 'http_snapshot',
+  simulated: 'simulated',
+} as const;
+
+export interface Camera {
+  id: number;
+  name: string;
+  streamUrl: string;
+  streamType: CameraStreamType;
+  /** @nullable */
+  latitude?: number | null;
+  /** @nullable */
+  longitude?: number | null;
+  /** @nullable */
+  locationLabel?: string | null;
+  isActive: boolean;
+  /** @nullable */
+  notes?: string | null;
+  /** @nullable */
+  lastSnapshotAt?: string | null;
+  /** @nullable */
+  lastSnapshotBase64?: string | null;
+  createdAt: string;
+}
+
+export type CreateCameraBodyStreamType = typeof CreateCameraBodyStreamType[keyof typeof CreateCameraBodyStreamType];
+
+
+export const CreateCameraBodyStreamType = {
+  rtsp: 'rtsp',
+  mjpeg: 'mjpeg',
+  http_snapshot: 'http_snapshot',
+  simulated: 'simulated',
+} as const;
+
+export interface CreateCameraBody {
+  name: string;
+  streamUrl: string;
+  streamType?: CreateCameraBodyStreamType;
+  /** @nullable */
+  latitude?: number | null;
+  /** @nullable */
+  longitude?: number | null;
+  /** @nullable */
+  locationLabel?: string | null;
+  isActive?: boolean;
+  /** @nullable */
+  notes?: string | null;
+}
+
+export type UpdateCameraBodyStreamType = typeof UpdateCameraBodyStreamType[keyof typeof UpdateCameraBodyStreamType];
+
+
+export const UpdateCameraBodyStreamType = {
+  rtsp: 'rtsp',
+  mjpeg: 'mjpeg',
+  http_snapshot: 'http_snapshot',
+  simulated: 'simulated',
+} as const;
+
+export interface UpdateCameraBody {
+  name?: string;
+  streamUrl?: string;
+  streamType?: UpdateCameraBodyStreamType;
+  /** @nullable */
+  latitude?: number | null;
+  /** @nullable */
+  longitude?: number | null;
+  /** @nullable */
+  locationLabel?: string | null;
+  isActive?: boolean;
+  /** @nullable */
+  notes?: string | null;
+}
+
+export interface CameraSnapshot {
+  cameraId: number;
+  imageBase64: string;
+  mimeType: string;
+  capturedAt: string;
+  source: string;
+}
+
 export interface DetectionInput {
   /** Base64 encoded image data */
   imageBase64: string;
@@ -257,5 +346,9 @@ limit?: number;
  * @nullable
  */
 sessionId?: number | null;
+};
+
+export type ListCameraDetectionsParams = {
+limit?: number;
 };
 

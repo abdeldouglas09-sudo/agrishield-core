@@ -1,0 +1,3 @@
+- [Codegen setup](codegen-setup.md) — Orval runs fine standalone; `typecheck:libs` fails until @types/react added to integrations-openai-ai-react devDeps.
+- [Simulation architecture](sim-architecture.md) — DroneSimulator/MavLinkBridge/TelemetryBroadcaster are singletons via simController; auto-starts on server boot; SITL telemetry overrides sim automatically.
+- [DB schema push](db-schema.md) — project uses drizzle-kit push (not migrations); run `pnpm --filter @workspace/db run push` after any schema change.

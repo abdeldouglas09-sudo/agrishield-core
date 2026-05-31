@@ -21,6 +21,9 @@ import type {
 
 import type {
   ApiError,
+  Camera,
+  CameraSnapshot,
+  CreateCameraBody,
   Detection,
   DetectionInput,
   DetectionStats,
@@ -28,13 +31,15 @@ import type {
   DroneCommandInput,
   DroneStatus,
   HealthStatus,
+  ListCameraDetectionsParams,
   ListDetectionsParams,
   Session,
   SessionInput,
   SessionUpdate,
   SimConfig,
   SimStatus,
-  SimWaypointList
+  SimWaypointList,
+  UpdateCameraBody
 } from './api.schemas';
 
 import { customFetch } from '../custom-fetch';
@@ -808,6 +813,602 @@ export const useCreateSession = <TError = ErrorType<unknown>,
       > => {
       return useMutation(getCreateSessionMutationOptions(options));
     }
+
+export const getListCamerasUrl = () => {
+
+
+
+
+  return `/api/cameras`
+}
+
+/**
+ * @summary List all surveillance cameras
+ */
+export const listCameras = async ( options?: RequestInit): Promise<Camera[]> => {
+
+  return customFetch<Camera[]>(getListCamerasUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListCamerasQueryKey = () => {
+    return [
+    `/api/cameras`
+    ] as const;
+    }
+
+
+export const getListCamerasQueryOptions = <TData = Awaited<ReturnType<typeof listCameras>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listCameras>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListCamerasQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listCameras>>> = ({ signal }) => listCameras({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listCameras>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListCamerasQueryResult = NonNullable<Awaited<ReturnType<typeof listCameras>>>
+export type ListCamerasQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary List all surveillance cameras
+ */
+
+export function useListCameras<TData = Awaited<ReturnType<typeof listCameras>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listCameras>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListCamerasQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getCreateCameraUrl = () => {
+
+
+
+
+  return `/api/cameras`
+}
+
+/**
+ * @summary Register a new camera feed
+ */
+export const createCamera = async (createCameraBody: CreateCameraBody, options?: RequestInit): Promise<Camera> => {
+
+  return customFetch<Camera>(getCreateCameraUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      createCameraBody,)
+  }
+);}
+
+
+
+
+export const getCreateCameraMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CreateCameraBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CreateCameraBody>}, TContext> => {
+
+const mutationKey = ['createCamera'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createCamera>>, {data: BodyType<CreateCameraBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  createCamera(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateCameraMutationResult = NonNullable<Awaited<ReturnType<typeof createCamera>>>
+    export type CreateCameraMutationBody = BodyType<CreateCameraBody>
+    export type CreateCameraMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Register a new camera feed
+ */
+export const useCreateCamera = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CreateCameraBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof createCamera>>,
+        TError,
+        {data: BodyType<CreateCameraBody>},
+        TContext
+      > => {
+      return useMutation(getCreateCameraMutationOptions(options));
+    }
+
+export const getGetCameraUrl = (id: number,) => {
+
+
+
+
+  return `/api/cameras/${id}`
+}
+
+/**
+ * @summary Get a single camera
+ */
+export const getCamera = async (id: number, options?: RequestInit): Promise<Camera> => {
+
+  return customFetch<Camera>(getGetCameraUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetCameraQueryKey = (id: number,) => {
+    return [
+    `/api/cameras/${id}`
+    ] as const;
+    }
+
+
+export const getGetCameraQueryOptions = <TData = Awaited<ReturnType<typeof getCamera>>, TError = ErrorType<unknown>>(id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getCamera>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetCameraQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCamera>>> = ({ signal }) => getCamera(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: !!(id), ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getCamera>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetCameraQueryResult = NonNullable<Awaited<ReturnType<typeof getCamera>>>
+export type GetCameraQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Get a single camera
+ */
+
+export function useGetCamera<TData = Awaited<ReturnType<typeof getCamera>>, TError = ErrorType<unknown>>(
+ id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getCamera>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetCameraQueryOptions(id,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getUpdateCameraUrl = (id: number,) => {
+
+
+
+
+  return `/api/cameras/${id}`
+}
+
+/**
+ * @summary Update camera settings
+ */
+export const updateCamera = async (id: number,
+    updateCameraBody: UpdateCameraBody, options?: RequestInit): Promise<Camera> => {
+
+  return customFetch<Camera>(getUpdateCameraUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      updateCameraBody,)
+  }
+);}
+
+
+
+
+export const getUpdateCameraMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<UpdateCameraBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<UpdateCameraBody>}, TContext> => {
+
+const mutationKey = ['updateCamera'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateCamera>>, {id: number;data: BodyType<UpdateCameraBody>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  updateCamera(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateCameraMutationResult = NonNullable<Awaited<ReturnType<typeof updateCamera>>>
+    export type UpdateCameraMutationBody = BodyType<UpdateCameraBody>
+    export type UpdateCameraMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Update camera settings
+ */
+export const useUpdateCamera = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<UpdateCameraBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateCamera>>,
+        TError,
+        {id: number;data: BodyType<UpdateCameraBody>},
+        TContext
+      > => {
+      return useMutation(getUpdateCameraMutationOptions(options));
+    }
+
+export const getDeleteCameraUrl = (id: number,) => {
+
+
+
+
+  return `/api/cameras/${id}`
+}
+
+/**
+ * @summary Remove a camera
+ */
+export const deleteCamera = async (id: number, options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getDeleteCameraUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getDeleteCameraMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteCamera>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteCamera>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['deleteCamera'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteCamera>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  deleteCamera(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteCameraMutationResult = NonNullable<Awaited<ReturnType<typeof deleteCamera>>>
+
+    export type DeleteCameraMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Remove a camera
+ */
+export const useDeleteCamera = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteCamera>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof deleteCamera>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getDeleteCameraMutationOptions(options));
+    }
+
+export const getCaptureSnapshotUrl = (id: number,) => {
+
+
+
+
+  return `/api/cameras/${id}/snapshot`
+}
+
+/**
+ * @summary Capture a live snapshot from the camera
+ */
+export const captureSnapshot = async (id: number, options?: RequestInit): Promise<CameraSnapshot> => {
+
+  return customFetch<CameraSnapshot>(getCaptureSnapshotUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getCaptureSnapshotMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof captureSnapshot>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof captureSnapshot>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['captureSnapshot'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof captureSnapshot>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  captureSnapshot(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CaptureSnapshotMutationResult = NonNullable<Awaited<ReturnType<typeof captureSnapshot>>>
+
+    export type CaptureSnapshotMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Capture a live snapshot from the camera
+ */
+export const useCaptureSnapshot = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof captureSnapshot>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof captureSnapshot>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getCaptureSnapshotMutationOptions(options));
+    }
+
+export const getAnalyzeCameraUrl = (id: number,) => {
+
+
+
+
+  return `/api/cameras/${id}/analyze`
+}
+
+/**
+ * @summary Capture snapshot and run AI hog detection
+ */
+export const analyzeCamera = async (id: number, options?: RequestInit): Promise<Detection> => {
+
+  return customFetch<Detection>(getAnalyzeCameraUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getAnalyzeCameraMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof analyzeCamera>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof analyzeCamera>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['analyzeCamera'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof analyzeCamera>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  analyzeCamera(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AnalyzeCameraMutationResult = NonNullable<Awaited<ReturnType<typeof analyzeCamera>>>
+
+    export type AnalyzeCameraMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Capture snapshot and run AI hog detection
+ */
+export const useAnalyzeCamera = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof analyzeCamera>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof analyzeCamera>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getAnalyzeCameraMutationOptions(options));
+    }
+
+export const getListCameraDetectionsUrl = (id: number,
+    params?: ListCameraDetectionsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : value.toString())
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/cameras/${id}/detections?${stringifiedParams}` : `/api/cameras/${id}/detections`
+}
+
+/**
+ * @summary List detections for a specific camera
+ */
+export const listCameraDetections = async (id: number,
+    params?: ListCameraDetectionsParams, options?: RequestInit): Promise<Detection[]> => {
+
+  return customFetch<Detection[]>(getListCameraDetectionsUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListCameraDetectionsQueryKey = (id: number,
+    params?: ListCameraDetectionsParams,) => {
+    return [
+    `/api/cameras/${id}/detections`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getListCameraDetectionsQueryOptions = <TData = Awaited<ReturnType<typeof listCameraDetections>>, TError = ErrorType<unknown>>(id: number,
+    params?: ListCameraDetectionsParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listCameraDetections>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListCameraDetectionsQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listCameraDetections>>> = ({ signal }) => listCameraDetections(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: !!(id), ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listCameraDetections>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListCameraDetectionsQueryResult = NonNullable<Awaited<ReturnType<typeof listCameraDetections>>>
+export type ListCameraDetectionsQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary List detections for a specific camera
+ */
+
+export function useListCameraDetections<TData = Awaited<ReturnType<typeof listCameraDetections>>, TError = ErrorType<unknown>>(
+ id: number,
+    params?: ListCameraDetectionsParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listCameraDetections>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListCameraDetectionsQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
 
 export const getGetSimStatusUrl = () => {
 

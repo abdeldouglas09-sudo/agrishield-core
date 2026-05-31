@@ -170,6 +170,181 @@ export const CreateSessionBody = zod.object({
 
 
 /**
+ * @summary List all surveillance cameras
+ */
+export const ListCamerasResponseItem = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "streamUrl": zod.string(),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']),
+  "latitude": zod.number().nullish(),
+  "longitude": zod.number().nullish(),
+  "locationLabel": zod.string().nullish(),
+  "isActive": zod.boolean(),
+  "notes": zod.string().nullish(),
+  "lastSnapshotAt": zod.coerce.date().nullish(),
+  "lastSnapshotBase64": zod.string().nullish(),
+  "createdAt": zod.coerce.date()
+})
+export const ListCamerasResponse = zod.array(ListCamerasResponseItem)
+
+
+/**
+ * @summary Register a new camera feed
+ */
+export const CreateCameraBody = zod.object({
+  "name": zod.string(),
+  "streamUrl": zod.string(),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']).optional(),
+  "latitude": zod.number().nullish(),
+  "longitude": zod.number().nullish(),
+  "locationLabel": zod.string().nullish(),
+  "isActive": zod.boolean().optional(),
+  "notes": zod.string().nullish()
+})
+
+
+/**
+ * @summary Get a single camera
+ */
+export const GetCameraParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const GetCameraResponse = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "streamUrl": zod.string(),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']),
+  "latitude": zod.number().nullish(),
+  "longitude": zod.number().nullish(),
+  "locationLabel": zod.string().nullish(),
+  "isActive": zod.boolean(),
+  "notes": zod.string().nullish(),
+  "lastSnapshotAt": zod.coerce.date().nullish(),
+  "lastSnapshotBase64": zod.string().nullish(),
+  "createdAt": zod.coerce.date()
+})
+
+
+/**
+ * @summary Update camera settings
+ */
+export const UpdateCameraParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const UpdateCameraBody = zod.object({
+  "name": zod.string().optional(),
+  "streamUrl": zod.string().optional(),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']).optional(),
+  "latitude": zod.number().nullish(),
+  "longitude": zod.number().nullish(),
+  "locationLabel": zod.string().nullish(),
+  "isActive": zod.boolean().optional(),
+  "notes": zod.string().nullish()
+})
+
+export const UpdateCameraResponse = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "streamUrl": zod.string(),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']),
+  "latitude": zod.number().nullish(),
+  "longitude": zod.number().nullish(),
+  "locationLabel": zod.string().nullish(),
+  "isActive": zod.boolean(),
+  "notes": zod.string().nullish(),
+  "lastSnapshotAt": zod.coerce.date().nullish(),
+  "lastSnapshotBase64": zod.string().nullish(),
+  "createdAt": zod.coerce.date()
+})
+
+
+/**
+ * @summary Remove a camera
+ */
+export const DeleteCameraParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+
+/**
+ * @summary Capture a live snapshot from the camera
+ */
+export const CaptureSnapshotParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const CaptureSnapshotResponse = zod.object({
+  "cameraId": zod.number(),
+  "imageBase64": zod.string(),
+  "mimeType": zod.string(),
+  "capturedAt": zod.coerce.date(),
+  "source": zod.string()
+})
+
+
+/**
+ * @summary Capture snapshot and run AI hog detection
+ */
+export const AnalyzeCameraParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const AnalyzeCameraResponse = zod.object({
+  "id": zod.number(),
+  "sessionId": zod.number().nullish(),
+  "imageBase64": zod.string().nullish(),
+  "imageUrl": zod.string().nullish(),
+  "hogsDetected": zod.boolean(),
+  "hogCount": zod.number(),
+  "confidence": zod.number(),
+  "boundingBoxes": zod.string().describe('JSON string of bounding box array'),
+  "aiAnalysis": zod.string(),
+  "droneLatitude": zod.number().nullish(),
+  "droneLongitude": zod.number().nullish(),
+  "droneAltitude": zod.number().nullish(),
+  "targetOffsetX": zod.number().nullish(),
+  "targetOffsetY": zod.number().nullish(),
+  "createdAt": zod.coerce.date()
+})
+
+
+/**
+ * @summary List detections for a specific camera
+ */
+export const ListCameraDetectionsParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const listCameraDetectionsQueryLimitDefault = 50;
+
+export const ListCameraDetectionsQueryParams = zod.object({
+  "limit": zod.coerce.number().default(listCameraDetectionsQueryLimitDefault)
+})
+
+export const ListCameraDetectionsResponseItem = zod.object({
+  "id": zod.number(),
+  "sessionId": zod.number().nullish(),
+  "imageBase64": zod.string().nullish(),
+  "imageUrl": zod.string().nullish(),
+  "hogsDetected": zod.boolean(),
+  "hogCount": zod.number(),
+  "confidence": zod.number(),
+  "boundingBoxes": zod.string().describe('JSON string of bounding box array'),
+  "aiAnalysis": zod.string(),
+  "droneLatitude": zod.number().nullish(),
+  "droneLongitude": zod.number().nullish(),
+  "droneAltitude": zod.number().nullish(),
+  "targetOffsetX": zod.number().nullish(),
+  "targetOffsetY": zod.number().nullish(),
+  "createdAt": zod.coerce.date()
+})
+export const ListCameraDetectionsResponse = zod.array(ListCameraDetectionsResponseItem)
+
+
+/**
  * @summary Get simulation and SITL bridge status
  */
 export const GetSimStatusResponse = zod.object({
