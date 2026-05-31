@@ -1,0 +1,25 @@
+import { pgTable, serial, text, integer, boolean, real, timestamp } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod/v4";
+
+export const detectionsTable = pgTable("detections", {
+  id: serial("id").primaryKey(),
+  sessionId: integer("session_id"),
+  imageBase64: text("image_base64"),
+  imageUrl: text("image_url"),
+  hogsDetected: boolean("hogs_detected").notNull().default(false),
+  hogCount: integer("hog_count").notNull().default(0),
+  confidence: real("confidence").notNull().default(0),
+  boundingBoxes: text("bounding_boxes").notNull().default("[]"),
+  aiAnalysis: text("ai_analysis").notNull().default(""),
+  droneLatitude: real("drone_latitude"),
+  droneLongitude: real("drone_longitude"),
+  droneAltitude: real("drone_altitude"),
+  targetOffsetX: real("target_offset_x"),
+  targetOffsetY: real("target_offset_y"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const insertDetectionSchema = createInsertSchema(detectionsTable).omit({ id: true, createdAt: true });
+export type InsertDetection = z.infer<typeof insertDetectionSchema>;
+export type Detection = typeof detectionsTable.$inferSelect;

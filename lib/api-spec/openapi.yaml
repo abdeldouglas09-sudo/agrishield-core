@@ -1,15 +1,18 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Wild Hog Tracker API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: detections
+    description: Wild hog detection operations
+  - name: drone
+    description: Drone command and telemetry operations
 paths:
   /healthz:
     get:
@@ -24,6 +27,191 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /detections:
+    get:
+      operationId: listDetections
+      tags: [detections]
+      summary: List all hog detections
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: sessionId
+          in: query
+          schema:
+            type: ["integer", "null"]
+      responses:
+        "200":
+          description: List of detections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Detection"
+    post:
+      operationId: createDetection
+      tags: [detections]
+      summary: Submit an image for hog detection analysis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DetectionInput"
+      responses:
+        "201":
+          description: Detection result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Detection"
+
+  /detections/{id}:
+    get:
+      operationId: getDetection
+      tags: [detections]
+      summary: Get a single detection
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detection detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Detection"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /detections/stats:
+    get:
+      operationId: getDetectionStats
+      tags: [detections]
+      summary: Detection summary statistics
+      responses:
+        "200":
+          description: Stats summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DetectionStats"
+
+  /drone/status:
+    get:
+      operationId: getDroneStatus
+      tags: [drone]
+      summary: Get current drone status and telemetry
+      responses:
+        "200":
+          description: Drone telemetry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DroneStatus"
+
+  /drone/commands:
+    post:
+      operationId: sendDroneCommand
+      tags: [drone]
+      summary: Send a command to the drone
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DroneCommandInput"
+      responses:
+        "200":
+          description: Command acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DroneCommand"
+
+  /drone/commands/history:
+    get:
+      operationId: listDroneCommands
+      tags: [drone]
+      summary: List recent drone commands
+      responses:
+        "200":
+          description: List of commands
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DroneCommand"
+
+  /sessions:
+    get:
+      operationId: listSessions
+      tags: [detections]
+      summary: List tracking sessions
+      responses:
+        "200":
+          description: List of sessions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Session"
+    post:
+      operationId: createSession
+      tags: [detections]
+      summary: Start a new tracking session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionInput"
+      responses:
+        "201":
+          description: Created session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+
+  /sessions/{id}:
+    patch:
+      operationId: updateSession
+      tags: [detections]
+      summary: Update a session (e.g. end it)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionUpdate"
+      responses:
+        "200":
+          description: Updated session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +222,206 @@ components:
       required:
         - status
 
+    Detection:
+      type: object
+      properties:
+        id:
+          type: integer
+        sessionId:
+          type: ["integer", "null"]
+        imageBase64:
+          type: ["string", "null"]
+        imageUrl:
+          type: ["string", "null"]
+        hogsDetected:
+          type: boolean
+        hogCount:
+          type: integer
+        confidence:
+          type: number
+        boundingBoxes:
+          type: string
+          description: JSON string of bounding box array
+        aiAnalysis:
+          type: string
+        droneLatitude:
+          type: ["number", "null"]
+        droneLongitude:
+          type: ["number", "null"]
+        droneAltitude:
+          type: ["number", "null"]
+        targetOffsetX:
+          type: ["number", "null"]
+        targetOffsetY:
+          type: ["number", "null"]
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - hogsDetected
+        - hogCount
+        - confidence
+        - boundingBoxes
+        - aiAnalysis
+        - createdAt
+
+    DetectionInput:
+      type: object
+      properties:
+        imageBase64:
+          type: string
+          description: Base64 encoded image data
+        imageUrl:
+          type: ["string", "null"]
+        sessionId:
+          type: ["integer", "null"]
+        droneLatitude:
+          type: ["number", "null"]
+        droneLongitude:
+          type: ["number", "null"]
+        droneAltitude:
+          type: ["number", "null"]
+      required:
+        - imageBase64
+
+    DetectionStats:
+      type: object
+      properties:
+        totalDetections:
+          type: integer
+        totalHogsDetected:
+          type: integer
+        detectionRate:
+          type: number
+        recentDetections:
+          type: integer
+          description: Detections in the last hour
+        activeSessions:
+          type: integer
+      required:
+        - totalDetections
+        - totalHogsDetected
+        - detectionRate
+        - recentDetections
+        - activeSessions
+
+    DroneStatus:
+      type: object
+      properties:
+        id:
+          type: integer
+        isConnected:
+          type: boolean
+        isTracking:
+          type: boolean
+        trackingMode:
+          type: string
+          enum: [idle, follow, hover, return_home]
+        latitude:
+          type: ["number", "null"]
+        longitude:
+          type: ["number", "null"]
+        altitude:
+          type: ["number", "null"]
+        batteryLevel:
+          type: ["number", "null"]
+        speed:
+          type: ["number", "null"]
+        heading:
+          type: ["number", "null"]
+        lastUpdated:
+          type: string
+          format: date-time
+      required:
+        - id
+        - isConnected
+        - isTracking
+        - trackingMode
+        - lastUpdated
+
+    DroneCommandInput:
+      type: object
+      properties:
+        command:
+          type: string
+          enum: [start_tracking, stop_tracking, hover, return_home, set_altitude, move_to]
+        parameters:
+          type: string
+          description: JSON string of command parameters
+      required:
+        - command
+
+    DroneCommand:
+      type: object
+      properties:
+        id:
+          type: integer
+        command:
+          type: string
+        parameters:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [pending, acknowledged, executed, failed]
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - command
+        - status
+        - createdAt
+
+    Session:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        status:
+          type: string
+          enum: [active, ended]
+        startedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: ["string", "null"]
+          format: date-time
+        totalDetections:
+          type: integer
+        totalHogs:
+          type: integer
+      required:
+        - id
+        - name
+        - status
+        - startedAt
+        - totalDetections
+        - totalHogs
+
+    SessionInput:
+      type: object
+      properties:
+        name:
+          type: string
+      required:
+        - name
+
+    SessionUpdate:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [active, ended]
+        name:
+          type: string
+
+    ApiError:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
