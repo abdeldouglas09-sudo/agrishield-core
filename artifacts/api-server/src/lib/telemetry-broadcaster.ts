@@ -13,6 +13,9 @@ export type WsMessageType =
   | "low_battery"
   | "sitl_connected"
   | "sitl_disconnected"
+  | "stats"
+  | "dispatch"
+  | "camera_updated"
   | "ping";
 
 export interface WsMessage {

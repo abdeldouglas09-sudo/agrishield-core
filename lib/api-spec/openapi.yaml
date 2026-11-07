@@ -17,6 +17,10 @@ tags:
     description: Drone simulation and SITL bridge control
   - name: cameras
     description: Surveillance camera management and AI analysis
+  - name: vision
+    description: Real-time YOLO computer-vision engine (served by the Python vision-engine service)
+  - name: dispatches
+    description: Automatic drone dispatches triggered by high-confidence hog sightings
 paths:
   /healthz:
     get:
@@ -214,7 +218,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateCameraBody"
+              $ref: "#/components/schemas/CameraInput"
       responses:
         "201":
           description: Camera created
@@ -256,7 +260,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateCameraBody"
+              $ref: "#/components/schemas/CameraUpdate"
       responses:
         "200":
           description: Updated camera
@@ -327,14 +331,9 @@ paths:
           required: true
           schema:
             type: integer
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 50
       responses:
         "200":
-          description: Detection list
+          description: Detection list (newest first, max 50)
           content:
             application/json:
               schema:
@@ -466,6 +465,89 @@ paths:
               schema:
                 $ref: "#/components/schemas/Session"
 
+  /dispatches:
+    get:
+      operationId: listDispatches
+      tags: [dispatches]
+      summary: List recent drone dispatches (newest first)
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Dispatch list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Dispatch"
+
+  /dispatches/{id}/cancel:
+    post:
+      operationId: cancelDispatch
+      tags: [dispatches]
+      summary: Recall the drone from an active dispatch
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Cancelled dispatch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dispatch"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "409":
+          description: Dispatch is no longer active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /vision/status:
+    get:
+      operationId: getVisionStatus
+      tags: [vision]
+      summary: Vision engine status, model pipeline and live per-stream metrics
+      description: >-
+        Served by the Python vision-engine service. Annotated live video for a camera is available
+        as MJPEG at /api/vision/streams/{cameraId}/mjpeg (use it as an img src).
+      responses:
+        "200":
+          description: Engine status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VisionStatus"
+
+  /vision/samples:
+    get:
+      operationId: listVisionSamples
+      tags: [vision]
+      summary: Bundled test videos that can be used as camera feeds (streamType video_file)
+      responses:
+        "200":
+          description: Sample list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/VisionSample"
+
 components:
   schemas:
     HealthStatus:
@@ -483,6 +565,16 @@ components:
           type: integer
         sessionId:
           type: ["integer", "null"]
+        cameraId:
+          type: ["integer", "null"]
+        sourceType:
+          type: string
+          description: Where the detection came from (drone, camera, vision)
+        newHogCount:
+          type: ["integer", "null"]
+          description: >-
+            For vision-engine detections, the number of newly confirmed unique hogs (tracked across
+            frames) in this event. Total hog counts use this instead of hogCount when present.
         imageBase64:
           type: ["string", "null"]
         imageUrl:
@@ -531,7 +623,7 @@ components:
           type: string
         streamType:
           type: string
-          enum: [rtsp, mjpeg, http_snapshot, simulated]
+          enum: [rtsp, mjpeg, http_snapshot, simulated, video_file]
         latitude:
           type: ["number", "null"]
         longitude:
@@ -547,6 +639,12 @@ components:
           format: date-time
         lastSnapshotBase64:
           type: ["string", "null"]
+        visionEnabled:
+          type: boolean
+          description: When true the YOLO vision engine continuously processes this feed
+        visionEnabledAt:
+          type: ["string", "null"]
+          format: date-time
         createdAt:
           type: string
           format: date-time
@@ -556,9 +654,10 @@ components:
         - streamUrl
         - streamType
         - isActive
+        - visionEnabled
         - createdAt
 
-    CreateCameraBody:
+    CameraInput:
       type: object
       properties:
         name:
@@ -567,7 +666,7 @@ components:
           type: string
         streamType:
           type: string
-          enum: [rtsp, mjpeg, http_snapshot, simulated]
+          enum: [rtsp, mjpeg, http_snapshot, simulated, video_file]
         latitude:
           type: ["number", "null"]
         longitude:
@@ -578,11 +677,13 @@ components:
           type: boolean
         notes:
           type: ["string", "null"]
+        visionEnabled:
+          type: boolean
       required:
         - name
         - streamUrl
 
-    UpdateCameraBody:
+    CameraUpdate:
       type: object
       properties:
         name:
@@ -591,7 +692,7 @@ components:
           type: string
         streamType:
           type: string
-          enum: [rtsp, mjpeg, http_snapshot, simulated]
+          enum: [rtsp, mjpeg, http_snapshot, simulated, video_file]
         latitude:
           type: ["number", "null"]
         longitude:
@@ -602,6 +703,8 @@ components:
           type: boolean
         notes:
           type: ["string", "null"]
+        visionEnabled:
+          type: boolean
 
     CameraSnapshot:
       type: object
@@ -675,7 +778,7 @@ components:
           type: boolean
         trackingMode:
           type: string
-          enum: [idle, follow, hover, return_home]
+          enum: [idle, follow, hover, return_home, patrol, circle, grid, dispatch, orbit]
         latitude:
           type: ["number", "null"]
         longitude:
@@ -889,3 +992,238 @@ components:
             $ref: "#/components/schemas/SimWaypoint"
       required:
         - waypoints
+
+    Dispatch:
+      type: object
+      properties:
+        id:
+          type: integer
+        cameraId:
+          type: ["integer", "null"]
+        cameraName:
+          type: ["string", "null"]
+        detectionId:
+          type: ["integer", "null"]
+        trackId:
+          type: ["integer", "null"]
+          description: Vision-engine track id of the hog that triggered the dispatch
+        confidence:
+          type: number
+        targetLatitude:
+          type: number
+        targetLongitude:
+          type: number
+        targetLabel:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [en_route, on_station, completed, cancelled, failed]
+        statusReason:
+          type: ["string", "null"]
+        distanceM:
+          type: ["number", "null"]
+          description: Distance from the drone to the target when the dispatch was issued
+        etaSeconds:
+          type: ["number", "null"]
+        createdAt:
+          type: string
+          format: date-time
+        arrivedAt:
+          type: ["string", "null"]
+          format: date-time
+        completedAt:
+          type: ["string", "null"]
+          format: date-time
+      required:
+        - id
+        - confidence
+        - targetLatitude
+        - targetLongitude
+        - status
+        - createdAt
+
+    VisionPipeline:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [two_stage, direct]
+          description: >-
+            two_stage = animal detector + ImageNet hog classifier on each tracked crop;
+            direct = a custom detector that already has a hog/pig/boar class
+        detectorModel:
+          type: string
+        classifierModel:
+          type: ["string", "null"]
+        device:
+          type: string
+        imageSize:
+          type: integer
+        detectionThreshold:
+          type: number
+        hogThreshold:
+          type: number
+        dispatchThreshold:
+          type: number
+        dispatchCooldownSeconds:
+          type: number
+        confirmFrames:
+          type: integer
+        maxFps:
+          type: number
+      required:
+        - mode
+        - detectorModel
+        - device
+        - imageSize
+        - detectionThreshold
+        - hogThreshold
+        - dispatchThreshold
+        - dispatchCooldownSeconds
+        - confirmFrames
+        - maxFps
+
+    VisionBridgeStatus:
+      type: object
+      properties:
+        apiServerUrl:
+          type: string
+        connected:
+          type: boolean
+        lastSyncAt:
+          type: ["string", "null"]
+          format: date-time
+        lastError:
+          type: ["string", "null"]
+        eventsSent:
+          type: integer
+        eventsFailed:
+          type: integer
+      required:
+        - apiServerUrl
+        - connected
+        - eventsSent
+        - eventsFailed
+
+    VisionStream:
+      type: object
+      properties:
+        cameraId:
+          type: integer
+        cameraName:
+          type: string
+        streamType:
+          type: string
+        state:
+          type: string
+          enum: [starting, running, reconnecting, completed, error, stopped]
+        error:
+          type: ["string", "null"]
+        startedAt:
+          type: string
+          format: date-time
+        fps:
+          type: number
+          description: Frames analysed per second
+        inferenceMs:
+          type: number
+          description: Average model time per analysed frame
+        framesProcessed:
+          type: integer
+        hogsInView:
+          type: integer
+        uniqueHogs:
+          type: integer
+          description: Unique hogs confirmed by the tracker since this stream started
+        maxConfidence:
+          type: number
+          description: Highest hog confidence currently in view (0 when none)
+        lastDetectionAt:
+          type: ["string", "null"]
+          format: date-time
+        lastDispatchAt:
+          type: ["string", "null"]
+          format: date-time
+        progress:
+          type: ["number", "null"]
+          description: Playback progress 0-1 for video files, null for live streams
+        frameWidth:
+          type: ["integer", "null"]
+        frameHeight:
+          type: ["integer", "null"]
+      required:
+        - cameraId
+        - cameraName
+        - streamType
+        - state
+        - startedAt
+        - fps
+        - inferenceMs
+        - framesProcessed
+        - hogsInView
+        - uniqueHogs
+        - maxConfidence
+
+    VisionStatus:
+      type: object
+      properties:
+        online:
+          type: boolean
+        version:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        uptimeSeconds:
+          type: number
+        modelsReady:
+          type: boolean
+        modelError:
+          type: ["string", "null"]
+        pipeline:
+          $ref: "#/components/schemas/VisionPipeline"
+        bridge:
+          $ref: "#/components/schemas/VisionBridgeStatus"
+        streams:
+          type: array
+          items:
+            $ref: "#/components/schemas/VisionStream"
+      required:
+        - online
+        - version
+        - startedAt
+        - uptimeSeconds
+        - modelsReady
+        - pipeline
+        - bridge
+        - streams
+
+    VisionSample:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        streamUrl:
+          type: string
+          description: Value to use as a camera streamUrl with streamType video_file
+        durationSeconds:
+          type: number
+        attribution:
+          type: string
+        license:
+          type: string
+        sourceUrl:
+          type: string
+      required:
+        - id
+        - name
+        - description
+        - streamUrl
+        - durationSeconds
+        - attribution
+        - license
+        - sourceUrl

@@ -22,24 +22,27 @@ import type {
 import type {
   ApiError,
   Camera,
+  CameraInput,
   CameraSnapshot,
-  CreateCameraBody,
+  CameraUpdate,
   Detection,
   DetectionInput,
   DetectionStats,
+  Dispatch,
   DroneCommand,
   DroneCommandInput,
   DroneStatus,
   HealthStatus,
-  ListCameraDetectionsParams,
   ListDetectionsParams,
+  ListDispatchesParams,
   Session,
   SessionInput,
   SessionUpdate,
   SimConfig,
   SimStatus,
   SimWaypointList,
-  UpdateCameraBody
+  VisionSample,
+  VisionStatus
 } from './api.schemas';
 
 import { customFetch } from '../custom-fetch';
@@ -902,7 +905,7 @@ export const getCreateCameraUrl = () => {
 /**
  * @summary Register a new camera feed
  */
-export const createCamera = async (createCameraBody: CreateCameraBody, options?: RequestInit): Promise<Camera> => {
+export const createCamera = async (cameraInput: CameraInput, options?: RequestInit): Promise<Camera> => {
 
   return customFetch<Camera>(getCreateCameraUrl(),
   {
@@ -910,7 +913,7 @@ export const createCamera = async (createCameraBody: CreateCameraBody, options?:
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...options?.headers },
     body: JSON.stringify(
-      createCameraBody,)
+      cameraInput,)
   }
 );}
 
@@ -918,8 +921,8 @@ export const createCamera = async (createCameraBody: CreateCameraBody, options?:
 
 
 export const getCreateCameraMutationOptions = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CreateCameraBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CreateCameraBody>}, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CameraInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CameraInput>}, TContext> => {
 
 const mutationKey = ['createCamera'];
 const {mutation: mutationOptions, request: requestOptions} = options ?
@@ -931,7 +934,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createCamera>>, {data: BodyType<CreateCameraBody>}> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createCamera>>, {data: BodyType<CameraInput>}> = (props) => {
           const {data} = props ?? {};
 
           return  createCamera(data,requestOptions)
@@ -945,18 +948,18 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
   return  { mutationFn, ...mutationOptions }}
 
     export type CreateCameraMutationResult = NonNullable<Awaited<ReturnType<typeof createCamera>>>
-    export type CreateCameraMutationBody = BodyType<CreateCameraBody>
+    export type CreateCameraMutationBody = BodyType<CameraInput>
     export type CreateCameraMutationError = ErrorType<unknown>
 
     /**
  * @summary Register a new camera feed
  */
 export const useCreateCamera = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CreateCameraBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCamera>>, TError,{data: BodyType<CameraInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
  ): UseMutationResult<
         Awaited<ReturnType<typeof createCamera>>,
         TError,
-        {data: BodyType<CreateCameraBody>},
+        {data: BodyType<CameraInput>},
         TContext
       > => {
       return useMutation(getCreateCameraMutationOptions(options));
@@ -1051,7 +1054,7 @@ export const getUpdateCameraUrl = (id: number,) => {
  * @summary Update camera settings
  */
 export const updateCamera = async (id: number,
-    updateCameraBody: UpdateCameraBody, options?: RequestInit): Promise<Camera> => {
+    cameraUpdate: CameraUpdate, options?: RequestInit): Promise<Camera> => {
 
   return customFetch<Camera>(getUpdateCameraUrl(id),
   {
@@ -1059,7 +1062,7 @@ export const updateCamera = async (id: number,
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', ...options?.headers },
     body: JSON.stringify(
-      updateCameraBody,)
+      cameraUpdate,)
   }
 );}
 
@@ -1067,8 +1070,8 @@ export const updateCamera = async (id: number,
 
 
 export const getUpdateCameraMutationOptions = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<UpdateCameraBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<UpdateCameraBody>}, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<CameraUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<CameraUpdate>}, TContext> => {
 
 const mutationKey = ['updateCamera'];
 const {mutation: mutationOptions, request: requestOptions} = options ?
@@ -1080,7 +1083,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateCamera>>, {id: number;data: BodyType<UpdateCameraBody>}> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateCamera>>, {id: number;data: BodyType<CameraUpdate>}> = (props) => {
           const {id,data} = props ?? {};
 
           return  updateCamera(id,data,requestOptions)
@@ -1094,18 +1097,18 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
   return  { mutationFn, ...mutationOptions }}
 
     export type UpdateCameraMutationResult = NonNullable<Awaited<ReturnType<typeof updateCamera>>>
-    export type UpdateCameraMutationBody = BodyType<UpdateCameraBody>
+    export type UpdateCameraMutationBody = BodyType<CameraUpdate>
     export type UpdateCameraMutationError = ErrorType<unknown>
 
     /**
  * @summary Update camera settings
  */
 export const useUpdateCamera = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<UpdateCameraBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCamera>>, TError,{id: number;data: BodyType<CameraUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
  ): UseMutationResult<
         Awaited<ReturnType<typeof updateCamera>>,
         TError,
-        {id: number;data: BodyType<UpdateCameraBody>},
+        {id: number;data: BodyType<CameraUpdate>},
         TContext
       > => {
       return useMutation(getUpdateCameraMutationOptions(options));
@@ -1321,29 +1324,20 @@ export const useAnalyzeCamera = <TError = ErrorType<unknown>,
       return useMutation(getAnalyzeCameraMutationOptions(options));
     }
 
-export const getListCameraDetectionsUrl = (id: number,
-    params?: ListCameraDetectionsParams,) => {
-  const normalizedParams = new URLSearchParams();
+export const getListCameraDetectionsUrl = (id: number,) => {
 
-  Object.entries(params || {}).forEach(([key, value]) => {
 
-    if (value !== undefined) {
-      normalizedParams.append(key, value === null ? 'null' : value.toString())
-    }
-  });
 
-  const stringifiedParams = normalizedParams.toString();
 
-  return stringifiedParams.length > 0 ? `/api/cameras/${id}/detections?${stringifiedParams}` : `/api/cameras/${id}/detections`
+  return `/api/cameras/${id}/detections`
 }
 
 /**
  * @summary List detections for a specific camera
  */
-export const listCameraDetections = async (id: number,
-    params?: ListCameraDetectionsParams, options?: RequestInit): Promise<Detection[]> => {
+export const listCameraDetections = async (id: number, options?: RequestInit): Promise<Detection[]> => {
 
-  return customFetch<Detection[]>(getListCameraDetectionsUrl(id,params),
+  return customFetch<Detection[]>(getListCameraDetectionsUrl(id),
   {
     ...options,
     method: 'GET'
@@ -1356,25 +1350,23 @@ export const listCameraDetections = async (id: number,
 
 
 
-export const getListCameraDetectionsQueryKey = (id: number,
-    params?: ListCameraDetectionsParams,) => {
+export const getListCameraDetectionsQueryKey = (id: number,) => {
     return [
-    `/api/cameras/${id}/detections`, ...(params ? [params] : [])
+    `/api/cameras/${id}/detections`
     ] as const;
     }
 
 
-export const getListCameraDetectionsQueryOptions = <TData = Awaited<ReturnType<typeof listCameraDetections>>, TError = ErrorType<unknown>>(id: number,
-    params?: ListCameraDetectionsParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listCameraDetections>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+export const getListCameraDetectionsQueryOptions = <TData = Awaited<ReturnType<typeof listCameraDetections>>, TError = ErrorType<unknown>>(id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listCameraDetections>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getListCameraDetectionsQueryKey(id,params);
+  const queryKey =  queryOptions?.queryKey ?? getListCameraDetectionsQueryKey(id);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof listCameraDetections>>> = ({ signal }) => listCameraDetections(id,params, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listCameraDetections>>> = ({ signal }) => listCameraDetections(id, { signal, ...requestOptions });
 
 
 
@@ -1392,12 +1384,11 @@ export type ListCameraDetectionsQueryError = ErrorType<unknown>
  */
 
 export function useListCameraDetections<TData = Awaited<ReturnType<typeof listCameraDetections>>, TError = ErrorType<unknown>>(
- id: number,
-    params?: ListCameraDetectionsParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listCameraDetections>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+ id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listCameraDetections>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
 
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
-  const queryOptions = getListCameraDetectionsQueryOptions(id,params,options)
+  const queryOptions = getListCameraDetectionsQueryOptions(id,options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 
@@ -1994,4 +1985,313 @@ export const useUpdateSession = <TError = ErrorType<unknown>,
       > => {
       return useMutation(getUpdateSessionMutationOptions(options));
     }
+
+export const getListDispatchesUrl = (params?: ListDispatchesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : value.toString())
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/dispatches?${stringifiedParams}` : `/api/dispatches`
+}
+
+/**
+ * @summary List recent drone dispatches (newest first)
+ */
+export const listDispatches = async (params?: ListDispatchesParams, options?: RequestInit): Promise<Dispatch[]> => {
+
+  return customFetch<Dispatch[]>(getListDispatchesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListDispatchesQueryKey = (params?: ListDispatchesParams,) => {
+    return [
+    `/api/dispatches`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getListDispatchesQueryOptions = <TData = Awaited<ReturnType<typeof listDispatches>>, TError = ErrorType<unknown>>(params?: ListDispatchesParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listDispatches>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListDispatchesQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listDispatches>>> = ({ signal }) => listDispatches(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listDispatches>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListDispatchesQueryResult = NonNullable<Awaited<ReturnType<typeof listDispatches>>>
+export type ListDispatchesQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary List recent drone dispatches (newest first)
+ */
+
+export function useListDispatches<TData = Awaited<ReturnType<typeof listDispatches>>, TError = ErrorType<unknown>>(
+ params?: ListDispatchesParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listDispatches>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListDispatchesQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getCancelDispatchUrl = (id: number,) => {
+
+
+
+
+  return `/api/dispatches/${id}/cancel`
+}
+
+/**
+ * @summary Recall the drone from an active dispatch
+ */
+export const cancelDispatch = async (id: number, options?: RequestInit): Promise<Dispatch> => {
+
+  return customFetch<Dispatch>(getCancelDispatchUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getCancelDispatchMutationOptions = <TError = ErrorType<ApiError>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof cancelDispatch>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof cancelDispatch>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['cancelDispatch'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof cancelDispatch>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  cancelDispatch(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CancelDispatchMutationResult = NonNullable<Awaited<ReturnType<typeof cancelDispatch>>>
+
+    export type CancelDispatchMutationError = ErrorType<ApiError>
+
+    /**
+ * @summary Recall the drone from an active dispatch
+ */
+export const useCancelDispatch = <TError = ErrorType<ApiError>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof cancelDispatch>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof cancelDispatch>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getCancelDispatchMutationOptions(options));
+    }
+
+export const getGetVisionStatusUrl = () => {
+
+
+
+
+  return `/api/vision/status`
+}
+
+/**
+ * Served by the Python vision-engine service. Annotated live video for a camera is available as MJPEG at /api/vision/streams/{cameraId}/mjpeg (use it as an img src).
+ * @summary Vision engine status, model pipeline and live per-stream metrics
+ */
+export const getVisionStatus = async ( options?: RequestInit): Promise<VisionStatus> => {
+
+  return customFetch<VisionStatus>(getGetVisionStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetVisionStatusQueryKey = () => {
+    return [
+    `/api/vision/status`
+    ] as const;
+    }
+
+
+export const getGetVisionStatusQueryOptions = <TData = Awaited<ReturnType<typeof getVisionStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getVisionStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetVisionStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getVisionStatus>>> = ({ signal }) => getVisionStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getVisionStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetVisionStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getVisionStatus>>>
+export type GetVisionStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Vision engine status, model pipeline and live per-stream metrics
+ */
+
+export function useGetVisionStatus<TData = Awaited<ReturnType<typeof getVisionStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getVisionStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetVisionStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getListVisionSamplesUrl = () => {
+
+
+
+
+  return `/api/vision/samples`
+}
+
+/**
+ * @summary Bundled test videos that can be used as camera feeds (streamType video_file)
+ */
+export const listVisionSamples = async ( options?: RequestInit): Promise<VisionSample[]> => {
+
+  return customFetch<VisionSample[]>(getListVisionSamplesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListVisionSamplesQueryKey = () => {
+    return [
+    `/api/vision/samples`
+    ] as const;
+    }
+
+
+export const getListVisionSamplesQueryOptions = <TData = Awaited<ReturnType<typeof listVisionSamples>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listVisionSamples>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListVisionSamplesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listVisionSamples>>> = ({ signal }) => listVisionSamples({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listVisionSamples>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListVisionSamplesQueryResult = NonNullable<Awaited<ReturnType<typeof listVisionSamples>>>
+export type ListVisionSamplesQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Bundled test videos that can be used as camera feeds (streamType video_file)
+ */
+
+export function useListVisionSamples<TData = Awaited<ReturnType<typeof listVisionSamples>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listVisionSamples>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListVisionSamplesQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
 

@@ -25,6 +25,20 @@ export interface DroneTelemetry {
   timestamp: number;
 }
 
+/** A target the drone has been sent to by an automatic hog dispatch. */
+export interface DispatchTarget {
+  dispatchId: number;
+  lat: number;
+  lng: number;
+  label?: string;
+}
+
+export interface ActiveDispatch extends DispatchTarget {
+  phase: "transit" | "orbit";
+  /** Epoch ms when the drone reached the orbit radius (null while in transit). */
+  arrivedAt: number | null;
+}
+
 export interface SimConfig {
   flightPattern: FlightPattern;
   speedMs: number;
@@ -134,6 +148,15 @@ export class DroneSimulator extends EventEmitter {
   private _tickInterval: NodeJS.Timeout | null = null;
   readonly TICK_RATE_HZ = 10;
 
+  // Dispatch mission (overrides the flight pattern until finished)
+  private _dispatch: ActiveDispatch | null = null;
+  private _orbitAngle = 0;
+  /** Minimum transit speed when dashing to a dispatch target (m/s). */
+  readonly DISPATCH_SPEED_MS = 16;
+  readonly ORBIT_RADIUS_M = 35;
+  readonly ORBIT_SPEED_MS = 7;
+  readonly ORBIT_DURATION_S = 60;
+
   constructor(config: SimConfig) {
     super();
     this._config = { ...config };
@@ -152,6 +175,32 @@ export class DroneSimulator extends EventEmitter {
   get running(): boolean { return this._tickInterval !== null; }
   get uptimeSeconds(): number {
     return this._startedAt ? (Date.now() - this._startedAt.getTime()) / 1000 : 0;
+  }
+  get activeDispatch(): ActiveDispatch | null {
+    return this._dispatch ? { ...this._dispatch } : null;
+  }
+  get dispatchSpeedMs(): number {
+    return Math.max(this.DISPATCH_SPEED_MS, this._config.speedMs);
+  }
+
+  /**
+   * Send the drone to a target: dash there, orbit for ORBIT_DURATION_S, then
+   * resume the configured flight pattern. Replaces any mission in progress.
+   * Emits dispatch_arrived / dispatch_complete / dispatch_aborted.
+   */
+  dispatchTo(target: DispatchTarget): void {
+    if (this._dispatch) {
+      this.emit("dispatch_aborted", this._dispatch.dispatchId, "Superseded by a newer dispatch");
+    }
+    this._dispatch = { ...target, phase: "transit", arrivedAt: null };
+  }
+
+  /** Abort the active dispatch (operator recall). Returns the aborted dispatch id. */
+  cancelDispatch(): number | null {
+    if (!this._dispatch) return null;
+    const id = this._dispatch.dispatchId;
+    this._dispatch = null;
+    return id;
   }
 
   updateConfig(patch: Partial<SimConfig>): void {
@@ -195,6 +244,11 @@ export class DroneSimulator extends EventEmitter {
       clearInterval(this._tickInterval);
       this._tickInterval = null;
     }
+    if (this._dispatch) {
+      const id = this._dispatch.dispatchId;
+      this._dispatch = null;
+      this.emit("dispatch_aborted", id, "Simulator stopped");
+    }
     this.emit("stopped");
   }
 
@@ -208,8 +262,10 @@ export class DroneSimulator extends EventEmitter {
       batteryPct: this._batteryPct,
       rollDeg: this._roll,
       pitchDeg: this._pitch,
-      isTracking: this._config.flightPattern !== "hover",
-      trackingMode: this._config.flightPattern,
+      isTracking: this._dispatch != null || this._config.flightPattern !== "hover",
+      trackingMode: this._dispatch
+        ? (this._dispatch.phase === "orbit" ? "orbit" : "dispatch")
+        : this._config.flightPattern,
       timestamp: Date.now(),
     };
   }
@@ -224,16 +280,25 @@ export class DroneSimulator extends EventEmitter {
     this._batteryPct = Math.max(0, this._batteryPct - drainPerTick);
 
     // Low battery: force return home
-    if (this._batteryPct < 5 && this._config.flightPattern !== "hover") {
+    if (this._batteryPct < 5 && (this._config.flightPattern !== "hover" || this._dispatch)) {
       this._config.flightPattern = "hover";
+      if (this._dispatch) {
+        const id = this._dispatch.dispatchId;
+        this._dispatch = null;
+        this.emit("dispatch_aborted", id, "Low battery");
+      }
       this.emit("low_battery", this._batteryPct);
     }
 
-    switch (this._config.flightPattern) {
-      case "patrol": this._tickPatrol(dt); break;
-      case "circle": this._tickCircle(dt); break;
-      case "grid":   this._tickGrid(dt); break;
-      case "hover":  this._tickHover(dt); break;
+    if (this._dispatch) {
+      this._tickDispatch(dt, this._dispatch);
+    } else {
+      switch (this._config.flightPattern) {
+        case "patrol": this._tickPatrol(dt); break;
+        case "circle": this._tickCircle(dt); break;
+        case "grid":   this._tickGrid(dt); break;
+        case "hover":  this._tickHover(dt); break;
+      }
     }
 
     // Altitude drift towards target (climb/descend at 2 m/s)
@@ -245,6 +310,45 @@ export class DroneSimulator extends EventEmitter {
     this._pitch = (Math.random() - 0.5) * 2;
 
     this.emit("telemetry", this.getTelemetry());
+  }
+
+  private _tickDispatch(dt: number, mission: ActiveDispatch): void {
+    if (mission.phase === "transit") {
+      const dist = haversineDistance(this._lat, this._lng, mission.lat, mission.lng);
+      if (dist <= this.ORBIT_RADIUS_M + 1) {
+        mission.phase = "orbit";
+        mission.arrivedAt = Date.now();
+        // Start the orbit at the drone's current bearing from the target (no jump)
+        this._orbitAngle = bearingTo(mission.lat, mission.lng, this._lat, this._lng);
+        this.emit("dispatch_arrived", mission.dispatchId);
+        return;
+      }
+      const bearing = bearingTo(this._lat, this._lng, mission.lat, mission.lng);
+      const headingDiff = ((bearing - this._headingDeg + 540) % 360) - 180;
+      this._headingDeg = (this._headingDeg + Math.sign(headingDiff) * Math.min(Math.abs(headingDiff), 120 * dt) + 360) % 360;
+      const speed = this.dispatchSpeedMs;
+      const step = Math.min(dist - this.ORBIT_RADIUS_M, speed * dt);
+      const newPos = movePoint(this._lat, this._lng, this._headingDeg, Math.max(0, step));
+      this._lat = newPos.lat;
+      this._lng = newPos.lng;
+      this._speedMs = speed;
+      return;
+    }
+
+    // Orbit the target
+    const circumference = 2 * Math.PI * this.ORBIT_RADIUS_M;
+    this._orbitAngle = (this._orbitAngle + (this.ORBIT_SPEED_MS / circumference) * 360 * dt) % 360;
+    const pos = movePoint(mission.lat, mission.lng, this._orbitAngle, this.ORBIT_RADIUS_M);
+    this._lat = pos.lat;
+    this._lng = pos.lng;
+    this._headingDeg = (this._orbitAngle + 90) % 360;
+    this._speedMs = this.ORBIT_SPEED_MS;
+
+    if (mission.arrivedAt != null && Date.now() - mission.arrivedAt >= this.ORBIT_DURATION_S * 1000) {
+      const id = mission.dispatchId;
+      this._dispatch = null;
+      this.emit("dispatch_complete", id);
+    }
   }
 
   private _tickPatrol(dt: number): void {
@@ -328,6 +432,8 @@ export class DroneSimulator extends EventEmitter {
     this._gridIndex = 0;
   }
 }
+
+export { haversineDistance };
 
 // ─── Default patrol waypoints (Austin area farmland) ─────────────────────────
 

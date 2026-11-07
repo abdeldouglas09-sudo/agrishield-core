@@ -1,4 +1,4 @@
-import { useGetDroneStatus, useSendDroneCommand, useListDroneCommands, getListDroneCommandsQueryKey } from "@workspace/api-client-react";
+import { useGetDroneStatus, useSendDroneCommand, useListDroneCommands, getListDroneCommandsQueryKey, getGetDroneStatusQueryKey } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -9,11 +9,11 @@ import { useToast } from "@/hooks/use-toast";
 
 export default function Drone() {
   const { data: drone, isLoading: droneLoading } = useGetDroneStatus({
-    query: { refetchInterval: 2000 }
+    query: { queryKey: getGetDroneStatusQueryKey(), refetchInterval: 2000 }
   });
   
   const { data: commands, isLoading: commandsLoading } = useListDroneCommands({
-    query: { refetchInterval: 2000 }
+    query: { queryKey: getListDroneCommandsQueryKey(), refetchInterval: 2000 }
   });
 
   const sendCommand = useSendDroneCommand();

@@ -5,6 +5,7 @@ import { join } from "path";
 import { randomBytes } from "crypto";
 import { rmSync, existsSync } from "fs";
 import type { Camera } from "@workspace/db";
+import { grabVisionFrame } from "./vision-engine";
 
 const execFileAsync = promisify(execFile);
 
@@ -137,6 +138,10 @@ export async function captureFrame(camera: Camera): Promise<CaptureResult> {
       buf = await fetchHttpFrame(camera.streamUrl);
       // Detect PNG
       if (buf[0] === 0x89 && buf[1] === 0x50) mimeType = "image/png";
+      break;
+
+    case "video_file":
+      buf = await grabVisionFrame(camera.id, camera.streamUrl);
       break;
 
     case "simulated":

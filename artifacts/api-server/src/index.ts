@@ -2,6 +2,8 @@ import http from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { simController } from "./lib/sim-controller";
+import { initDispatchService } from "./lib/dispatch-service";
+import { ensureVisionTestCamera } from "./lib/vision-seed";
 
 const rawPort = process.env["PORT"];
 
@@ -23,6 +25,10 @@ simController.init(server);
 
 // Auto-start simulator on boot so the frontend has live data immediately
 simController.start();
+
+// Vision engine integration: dispatch missions + a demo test-video camera
+initDispatchService();
+void ensureVisionTestCamera();
 
 server.listen(port, () => {
   logger.info({ port }, "Server listening");

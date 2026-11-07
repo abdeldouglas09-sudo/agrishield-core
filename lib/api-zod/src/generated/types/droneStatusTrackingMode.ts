@@ -14,4 +14,9 @@ export const DroneStatusTrackingMode = {
   follow: 'follow',
   hover: 'hover',
   return_home: 'return_home',
+  patrol: 'patrol',
+  circle: 'circle',
+  grid: 'grid',
+  dispatch: 'dispatch',
+  orbit: 'orbit',
 } as const;

@@ -1,7 +1,10 @@
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { detectionsTable, sessionsTable } from "@workspace/db";
-import { eq, desc, sql, gte } from "drizzle-orm";
+import { eq, desc, sql } from "drizzle-orm";
+import { computeDetectionStats } from "../lib/detection-stats";
+import { scheduleStatsBroadcast } from "../lib/live-updates";
+import { simController } from "../lib/sim-controller";
 import {
   CreateDetectionBody,
   ListDetectionsQueryParams,
@@ -126,47 +129,14 @@ Be accurate. Wild hogs are typically large dark/brown animals with visible tusks
       .where(eq(sessionsTable.id, body.sessionId));
   }
 
+  simController.broadcaster.broadcast("detection", { ...detection, imageBase64: null });
+  scheduleStatsBroadcast();
+
   res.status(201).json(detection);
 });
 
 router.get("/stats", async (_req, res) => {
-  const [totalRow] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(detectionsTable);
-
-  const [hogRow] = await db
-    .select({ total: sql<number>`coalesce(sum(${detectionsTable.hogCount}), 0)` })
-    .from(detectionsTable)
-    .where(eq(detectionsTable.hogsDetected, true));
-
-  const [hogDetections] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(detectionsTable)
-    .where(eq(detectionsTable.hogsDetected, true));
-
-  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-  const [recentRow] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(detectionsTable)
-    .where(gte(detectionsTable.createdAt, oneHourAgo));
-
-  const [activeSessions] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(sessionsTable)
-    .where(eq(sessionsTable.status, "active"));
-
-  const total = Number(totalRow.count);
-  const hogsTotal = Number(hogRow.total);
-  const hogDetTotal = Number(hogDetections.count);
-  const detectionRate = total > 0 ? hogDetTotal / total : 0;
-
-  res.json({
-    totalDetections: total,
-    totalHogsDetected: hogsTotal,
-    detectionRate,
-    recentDetections: Number(recentRow.count),
-    activeSessions: Number(activeSessions.count),
-  });
+  res.json(await computeDetectionStats());
 });
 
 router.get("/:id", async (req, res) => {
@@ -177,7 +147,7 @@ router.get("/:id", async (req, res) => {
     .where(eq(detectionsTable.id, id));
 
   if (!detection) {
-    return res.status(404).json({ error: "Detection not found" });
+    { res.status(404).json({ error: "Detection not found" }); return; }
   }
   res.json(detection);
 });

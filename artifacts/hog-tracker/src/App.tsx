@@ -12,6 +12,8 @@ import Drone from "@/pages/drone";
 import MapPage from "@/pages/map";
 import SimulationPage from "@/pages/simulation";
 import CamerasPage from "@/pages/cameras";
+import VisionPage from "@/pages/vision";
+import { LiveEventsProvider } from "@/lib/live-events";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -34,6 +36,7 @@ function Router() {
         <Route path="/map" component={MapPage} />
         <Route path="/simulation" component={SimulationPage} />
         <Route path="/cameras" component={CamerasPage} />
+        <Route path="/vision" component={VisionPage} />
         <Route component={NotFound} />
       </Switch>
     </AppLayout>
@@ -43,12 +46,14 @@ function Router() {
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-          <Router />
-        </WouterRouter>
-        <Toaster />
-      </TooltipProvider>
+      <LiveEventsProvider>
+        <TooltipProvider>
+          <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
+            <Router />
+          </WouterRouter>
+          <Toaster />
+        </TooltipProvider>
+      </LiveEventsProvider>
     </QueryClientProvider>
   );
 }

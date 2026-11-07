@@ -25,5 +25,9 @@ export interface Camera {
   lastSnapshotAt?: Date | null;
   /** @nullable */
   lastSnapshotBase64?: string | null;
+  /** When true the YOLO vision engine continuously processes this feed */
+  visionEnabled: boolean;
+  /** @nullable */
+  visionEnabledAt?: Date | null;
   createdAt: Date;
 }

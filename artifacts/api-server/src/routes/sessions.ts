@@ -38,7 +38,7 @@ router.patch("/:id", async (req, res) => {
     .where(eq(sessionsTable.id, id))
     .returning();
 
-  if (!session) return res.status(404).json({ error: "Session not found" });
+  if (!session) { res.status(404).json({ error: "Session not found" }); return; }
   res.json(session);
 });
 

@@ -142,3 +142,10 @@
   .hover-elevate-2:hover:not(.no-default-hover-elevate)::after, .active-elevate-2:active:not(.no-default-active-elevate)::after { background-color: var(--elevate-2); }
   .border.hover-elevate:not(.no-hover-interaction-elevate)::after, .border.active-elevate:not(.no-active-interaction-elevate)::after, .border.hover-elevate-2:not(.no-hover-interaction-elevate)::after, .border.active-elevate-2:not(.no-active-interaction-elevate)::after, .border.hover-elevate:not(.no-hover-interaction-elevate)::after { inset: -1px; }
 }
+
+@keyframes hud-flash { 0% { background-color: hsl(var(--secondary) / .35); } 100% { background-color: transparent; } }
+.hud-flash { animation: hud-flash 1.2s ease-out; }
+@keyframes hud-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.hud-in { animation: hud-in .35s ease-out both; }
+@keyframes hud-scan { from { transform: translateY(-100%); } to { transform: translateY(100%); } }
+.hud-scan { animation: hud-scan 2.4s linear infinite; }

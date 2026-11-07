@@ -2,22 +2,24 @@ import { useState, useRef } from "react";
 import {
   useListCameras, useCreateCamera, useUpdateCamera, useDeleteCamera,
   useCaptureSnapshot, useAnalyzeCamera, useListCameraDetections,
-  getListCamerasQueryKey,
+  getListCamerasQueryKey, getListCameraDetectionsQueryKey,
+  useListVisionSamples, getListVisionSamplesQueryKey, getGetVisionStatusQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
   Camera, Plus, RefreshCw, Scan, Trash2, Eye, EyeOff,
-  MapPin, Wifi, AlertTriangle, ChevronDown, ChevronUp, X,
+  MapPin, AlertTriangle, ChevronDown, ChevronUp, X, ScanEye,
 } from "lucide-react";
 
-type StreamType = "rtsp" | "mjpeg" | "http_snapshot" | "simulated";
+type StreamType = "rtsp" | "mjpeg" | "http_snapshot" | "simulated" | "video_file";
 
 const STREAM_TYPE_LABELS: Record<StreamType, string> = {
   rtsp: "RTSP Stream",
   mjpeg: "MJPEG Stream",
   http_snapshot: "HTTP Snapshot",
   simulated: "Simulated (Test)",
+  video_file: "Test Video (Vision)",
 };
 
 const STREAM_TYPE_HINTS: Record<StreamType, string> = {
@@ -25,6 +27,7 @@ const STREAM_TYPE_HINTS: Record<StreamType, string> = {
   mjpeg: "http://192.168.1.100:8080/video.mjpg",
   http_snapshot: "http://192.168.1.100/snapshot.jpg",
   simulated: "sim://test-camera-1",
+  video_file: "Pick a bundled sample clip",
 };
 
 function timeSince(dateStr: string | null | undefined) {
@@ -58,9 +61,11 @@ function AddCameraModal({ onClose }: { onClose: () => void }) {
     longitude: "",
     locationLabel: "",
     notes: "",
+    visionEnabled: false,
   });
+  const { data: samples } = useListVisionSamples({ query: { queryKey: getListVisionSamplesQueryKey() } });
 
-  const set = (key: string, val: string) => setForm(f => ({ ...f, [key]: val }));
+  const set = (key: string, val: string | boolean) => setForm(f => ({ ...f, [key]: val }));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,11 +74,12 @@ function AddCameraModal({ onClose }: { onClose: () => void }) {
         name: form.name.trim(),
         streamUrl: form.streamUrl.trim() || `sim://${form.name.toLowerCase().replace(/\s+/g, "-")}`,
         streamType: form.streamType,
-        latitude: form.latitude ? parseFloat(form.latitude) : null,
-        longitude: form.longitude ? parseFloat(form.longitude) : null,
+        latitude: form.latitude ? parseFloat(form.latitude) : form.streamType === "video_file" ? 30.2745 : null,
+        longitude: form.longitude ? parseFloat(form.longitude) : form.streamType === "video_file" ? -97.7335 : null,
         locationLabel: form.locationLabel || null,
         notes: form.notes || null,
         isActive: true,
+        visionEnabled: form.streamType === "video_file" ? true : form.visionEnabled,
       },
     });
   };
@@ -95,7 +101,7 @@ function AddCameraModal({ onClose }: { onClose: () => void }) {
               Stream Type
             </label>
             <div className="grid grid-cols-2 gap-2">
-              {(["simulated", "http_snapshot", "mjpeg", "rtsp"] as StreamType[]).map(t => (
+              {(["simulated", "video_file", "http_snapshot", "mjpeg", "rtsp"] as StreamType[]).map(t => (
                 <button
                   key={t} type="button"
                   onClick={() => { set("streamType", t); set("streamUrl", ""); }}
@@ -122,8 +128,33 @@ function AddCameraModal({ onClose }: { onClose: () => void }) {
               className="w-full bg-background border border-border rounded-sm px-3 py-2 text-sm font-mono focus:outline-none focus:border-primary/40" />
           </div>
 
+          {form.streamType === "video_file" && (
+            <div>
+              <label className="block text-[10px] font-mono uppercase tracking-wider text-muted-foreground mb-2">Sample Clip *</label>
+              <div className="space-y-1.5 max-h-48 overflow-auto">
+                {(samples ?? []).length === 0 && <div className="text-[10px] text-muted-foreground">No samples available.</div>}
+                {(samples ?? []).map(sm => (
+                  <button key={sm.id} type="button" data-testid={`button-pick-sample-${sm.id}`}
+                    onClick={() => setForm(f => ({ ...f, streamUrl: sm.streamUrl, name: f.name || `Test / ${sm.name}`, notes: `${sm.attribution} (${sm.license}) ${sm.sourceUrl}` }))}
+                    className={cn("w-full text-left px-3 py-2 rounded-sm border text-xs font-mono transition-colors",
+                      form.streamUrl === sm.streamUrl ? "border-primary/40 bg-primary/10 text-primary" : "border-border text-muted-foreground hover:border-primary/20 hover:text-foreground")}>
+                    <div className="font-bold">{sm.name} <span className="font-normal opacity-60">{sm.durationSeconds.toFixed(0)}s</span></div>
+                    <div className="text-[10px] opacity-70 truncate">{sm.attribution} / {sm.license}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {form.streamType !== "video_file" && (
+            <label className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-muted-foreground cursor-pointer">
+              <input type="checkbox" data-testid="input-vision-enabled" checked={form.visionEnabled} onChange={e => set("visionEnabled", e.target.checked)} className="accent-[hsl(var(--primary))]" />
+              Enable AI vision processing
+            </label>
+          )}
+
           {/* Stream URL */}
-          <div>
+          {form.streamType !== "video_file" && <div>
             <label className="block text-[10px] font-mono uppercase tracking-wider text-muted-foreground mb-1">
               Stream URL {form.streamType !== "simulated" ? "*" : "(auto-generated if blank)"}
             </label>
@@ -134,7 +165,7 @@ function AddCameraModal({ onClose }: { onClose: () => void }) {
               required={form.streamType !== "simulated"}
               className="w-full bg-background border border-border rounded-sm px-3 py-2 text-sm font-mono focus:outline-none focus:border-primary/40"
             />
-          </div>
+          </div>}
 
           {/* Location fields */}
           <div className="grid grid-cols-2 gap-3">
@@ -171,7 +202,7 @@ function AddCameraModal({ onClose }: { onClose: () => void }) {
               className="flex-1 px-4 py-2 text-xs font-mono uppercase tracking-wider border border-border text-muted-foreground hover:text-foreground transition-colors rounded-sm">
               Cancel
             </button>
-            <button type="submit" disabled={createCamera.isPending}
+            <button type="submit" disabled={createCamera.isPending || (form.streamType === "video_file" && !form.streamUrl)}
               className="flex-1 px-4 py-2 text-xs font-mono uppercase tracking-wider rounded-sm bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors">
               {createCamera.isPending ? "Adding..." : "Add Camera"}
             </button>
@@ -195,15 +226,20 @@ function CameraCard({ camera, onDeleted }: { camera: any; onDeleted: () => void 
   const captureSnapshot = useCaptureSnapshot();
   const analyzeCamera = useAnalyzeCamera();
   const updateCamera = useUpdateCamera({
-    mutation: { onSuccess: () => queryClient.invalidateQueries({ queryKey: getListCamerasQueryKey() }) },
+    mutation: { onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: getListCamerasQueryKey() });
+      queryClient.invalidateQueries({ queryKey: getGetVisionStatusQueryKey() });
+    } },
   });
+  const toggleVision = () => updateCamera.mutate({ id: camera.id, data: { visionEnabled: !camera.visionEnabled } });
   const deleteCamera = useDeleteCamera({
     mutation: { onSuccess: onDeleted },
   });
 
-  const { data: detections } = useListCameraDetections(camera.id, { limit: 5 }, {
-    query: { enabled: expanded },
+  const { data: allDetections } = useListCameraDetections(camera.id, {
+    query: { enabled: expanded, queryKey: getListCameraDetectionsQueryKey(camera.id) },
   });
+  const detections = allDetections?.slice(0, 5);
 
   const snap = async () => {
     setSnapError(null);
@@ -265,11 +301,16 @@ function CameraCard({ camera, onDeleted }: { camera: any; onDeleted: () => void 
               ? "border-green-500/40 text-green-400 bg-black/60"
               : "border-red-500/40 text-red-400 bg-black/60"
           )}>
-            {camera.isActive ? "● Live" : "○ Off"}
+            {camera.isActive ? "Live" : "Off"}
           </span>
           <span className="px-1.5 py-0.5 rounded-sm text-[10px] font-mono uppercase tracking-wider border border-white/10 text-white/60 bg-black/60">
             {camera.streamType.replace("_", " ")}
           </span>
+          {camera.visionEnabled && (
+            <span data-testid={`status-vision-${camera.id}`} className="hud-in flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10px] font-mono uppercase tracking-wider border border-primary/50 text-primary bg-black/60">
+              <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" /> Vision
+            </span>
+          )}
         </div>
 
         {/* Last result overlay */}
@@ -281,8 +322,8 @@ function CameraCard({ camera, onDeleted }: { camera: any; onDeleted: () => void 
               : "border-green-500/40 bg-green-950/80 text-green-300"
           )}>
             {lastResult.hogsDetected
-              ? `⚠ ${lastResult.hogCount} HOG${lastResult.hogCount !== 1 ? "S" : ""} DETECTED — ${(lastResult.confidence * 100).toFixed(0)}% conf`
-              : "✓ No hogs detected"}
+              ? `${lastResult.hogCount} HOG${lastResult.hogCount !== 1 ? "S" : ""} DETECTED — ${(lastResult.confidence * 100).toFixed(0)}% conf`
+              : "No hogs detected"}
           </div>
         )}
       </div>
@@ -300,6 +341,12 @@ function CameraCard({ camera, onDeleted }: { camera: any; onDeleted: () => void 
             )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            <button onClick={toggleVision} data-testid={`button-toggle-vision-${camera.id}`} disabled={updateCamera.isPending}
+              title={camera.visionEnabled ? "Stop AI vision" : "Start AI vision"}
+              className={cn("p-1.5 rounded-sm transition-colors active:scale-95",
+                camera.visionEnabled ? "text-primary bg-primary/10 hover:bg-primary/20" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+              <ScanEye className="w-3.5 h-3.5" />
+            </button>
             <button onClick={toggleActive} title={camera.isActive ? "Disable camera" : "Enable camera"}
               className="p-1.5 rounded-sm hover:bg-muted text-muted-foreground hover:text-foreground transition-colors">
               {camera.isActive ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
@@ -486,7 +533,7 @@ export default function CamerasPage() {
       {/* Stream type legend */}
       <div className="bg-card border border-border rounded p-4 space-y-3">
         <div className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Supported Stream Types</div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
           {(Object.entries(STREAM_TYPE_LABELS) as [StreamType, string][]).map(([type, label]) => (
             <div key={type} className="space-y-1">
               <div className="text-xs font-mono font-bold uppercase tracking-wider">{label}</div>
@@ -496,6 +543,7 @@ export default function CamerasPage() {
                 {type === "mjpeg" && "HTTP multipart JPEG stream"}
                 {type === "http_snapshot" && "Single JPEG/PNG image URL"}
                 {type === "simulated" && "Synthetic frames for testing AI analysis"}
+                {type === "video_file" && "Bundled boar footage, plays once through the vision engine"}
               </div>
             </div>
           ))}

@@ -14,6 +14,15 @@ export interface Detection {
   /** @nullable */
   sessionId?: number | null;
   /** @nullable */
+  cameraId?: number | null;
+  /** Where the detection came from (drone, camera, vision) */
+  sourceType?: string;
+  /**
+     * For vision-engine detections, the number of newly confirmed unique hogs (tracked across frames) in this event. Total hog counts use this instead of hogCount when present.
+     * @nullable
+     */
+  newHogCount?: number | null;
+  /** @nullable */
   imageBase64?: string | null;
   /** @nullable */
   imageUrl?: string | null;
@@ -44,6 +53,7 @@ export const CameraStreamType = {
   mjpeg: 'mjpeg',
   http_snapshot: 'http_snapshot',
   simulated: 'simulated',
+  video_file: 'video_file',
 } as const;
 
 export interface Camera {
@@ -64,23 +74,28 @@ export interface Camera {
   lastSnapshotAt?: string | null;
   /** @nullable */
   lastSnapshotBase64?: string | null;
+  /** When true the YOLO vision engine continuously processes this feed */
+  visionEnabled: boolean;
+  /** @nullable */
+  visionEnabledAt?: string | null;
   createdAt: string;
 }
 
-export type CreateCameraBodyStreamType = typeof CreateCameraBodyStreamType[keyof typeof CreateCameraBodyStreamType];
+export type CameraInputStreamType = typeof CameraInputStreamType[keyof typeof CameraInputStreamType];
 
 
-export const CreateCameraBodyStreamType = {
+export const CameraInputStreamType = {
   rtsp: 'rtsp',
   mjpeg: 'mjpeg',
   http_snapshot: 'http_snapshot',
   simulated: 'simulated',
+  video_file: 'video_file',
 } as const;
 
-export interface CreateCameraBody {
+export interface CameraInput {
   name: string;
   streamUrl: string;
-  streamType?: CreateCameraBodyStreamType;
+  streamType?: CameraInputStreamType;
   /** @nullable */
   latitude?: number | null;
   /** @nullable */
@@ -90,22 +105,24 @@ export interface CreateCameraBody {
   isActive?: boolean;
   /** @nullable */
   notes?: string | null;
+  visionEnabled?: boolean;
 }
 
-export type UpdateCameraBodyStreamType = typeof UpdateCameraBodyStreamType[keyof typeof UpdateCameraBodyStreamType];
+export type CameraUpdateStreamType = typeof CameraUpdateStreamType[keyof typeof CameraUpdateStreamType];
 
 
-export const UpdateCameraBodyStreamType = {
+export const CameraUpdateStreamType = {
   rtsp: 'rtsp',
   mjpeg: 'mjpeg',
   http_snapshot: 'http_snapshot',
   simulated: 'simulated',
+  video_file: 'video_file',
 } as const;
 
-export interface UpdateCameraBody {
+export interface CameraUpdate {
   name?: string;
   streamUrl?: string;
-  streamType?: UpdateCameraBodyStreamType;
+  streamType?: CameraUpdateStreamType;
   /** @nullable */
   latitude?: number | null;
   /** @nullable */
@@ -115,6 +132,7 @@ export interface UpdateCameraBody {
   isActive?: boolean;
   /** @nullable */
   notes?: string | null;
+  visionEnabled?: boolean;
 }
 
 export interface CameraSnapshot {
@@ -157,6 +175,11 @@ export const DroneStatusTrackingMode = {
   follow: 'follow',
   hover: 'hover',
   return_home: 'return_home',
+  patrol: 'patrol',
+  circle: 'circle',
+  grid: 'grid',
+  dispatch: 'dispatch',
+  orbit: 'orbit',
 } as const;
 
 export interface DroneStatus {
@@ -340,6 +363,160 @@ export interface SimWaypointList {
   waypoints: SimWaypoint[];
 }
 
+export type DispatchStatus = typeof DispatchStatus[keyof typeof DispatchStatus];
+
+
+export const DispatchStatus = {
+  en_route: 'en_route',
+  on_station: 'on_station',
+  completed: 'completed',
+  cancelled: 'cancelled',
+  failed: 'failed',
+} as const;
+
+export interface Dispatch {
+  id: number;
+  /** @nullable */
+  cameraId?: number | null;
+  /** @nullable */
+  cameraName?: string | null;
+  /** @nullable */
+  detectionId?: number | null;
+  /**
+     * Vision-engine track id of the hog that triggered the dispatch
+     * @nullable
+     */
+  trackId?: number | null;
+  confidence: number;
+  targetLatitude: number;
+  targetLongitude: number;
+  /** @nullable */
+  targetLabel?: string | null;
+  status: DispatchStatus;
+  /** @nullable */
+  statusReason?: string | null;
+  /**
+     * Distance from the drone to the target when the dispatch was issued
+     * @nullable
+     */
+  distanceM?: number | null;
+  /** @nullable */
+  etaSeconds?: number | null;
+  createdAt: string;
+  /** @nullable */
+  arrivedAt?: string | null;
+  /** @nullable */
+  completedAt?: string | null;
+}
+
+/**
+ * two_stage = animal detector + ImageNet hog classifier on each tracked crop; direct = a custom detector that already has a hog/pig/boar class
+ */
+export type VisionPipelineMode = typeof VisionPipelineMode[keyof typeof VisionPipelineMode];
+
+
+export const VisionPipelineMode = {
+  two_stage: 'two_stage',
+  direct: 'direct',
+} as const;
+
+export interface VisionPipeline {
+  /** two_stage = animal detector + ImageNet hog classifier on each tracked crop; direct = a custom detector that already has a hog/pig/boar class */
+  mode: VisionPipelineMode;
+  detectorModel: string;
+  /** @nullable */
+  classifierModel?: string | null;
+  device: string;
+  imageSize: number;
+  detectionThreshold: number;
+  hogThreshold: number;
+  dispatchThreshold: number;
+  dispatchCooldownSeconds: number;
+  confirmFrames: number;
+  maxFps: number;
+}
+
+export interface VisionBridgeStatus {
+  apiServerUrl: string;
+  connected: boolean;
+  /** @nullable */
+  lastSyncAt?: string | null;
+  /** @nullable */
+  lastError?: string | null;
+  eventsSent: number;
+  eventsFailed: number;
+}
+
+export type VisionStreamState = typeof VisionStreamState[keyof typeof VisionStreamState];
+
+
+export const VisionStreamState = {
+  starting: 'starting',
+  running: 'running',
+  reconnecting: 'reconnecting',
+  completed: 'completed',
+  error: 'error',
+  stopped: 'stopped',
+} as const;
+
+export interface VisionStream {
+  cameraId: number;
+  cameraName: string;
+  streamType: string;
+  state: VisionStreamState;
+  /** @nullable */
+  error?: string | null;
+  startedAt: string;
+  /** Frames analysed per second */
+  fps: number;
+  /** Average model time per analysed frame */
+  inferenceMs: number;
+  framesProcessed: number;
+  hogsInView: number;
+  /** Unique hogs confirmed by the tracker since this stream started */
+  uniqueHogs: number;
+  /** Highest hog confidence currently in view (0 when none) */
+  maxConfidence: number;
+  /** @nullable */
+  lastDetectionAt?: string | null;
+  /** @nullable */
+  lastDispatchAt?: string | null;
+  /**
+     * Playback progress 0-1 for video files, null for live streams
+     * @nullable
+     */
+  progress?: number | null;
+  /** @nullable */
+  frameWidth?: number | null;
+  /** @nullable */
+  frameHeight?: number | null;
+}
+
+export interface VisionStatus {
+  online: boolean;
+  version: string;
+  startedAt: string;
+  uptimeSeconds: number;
+  modelsReady: boolean;
+  /** @nullable */
+  modelError?: string | null;
+  pipeline: VisionPipeline;
+  bridge: VisionBridgeStatus;
+  streams: VisionStream[];
+}
+
+export interface VisionSample {
+  id: string;
+  name: string;
+  description: string;
+  /** Value to use as a camera streamUrl with streamType video_file */
+  streamUrl: string;
+  durationSeconds: number;
+  attribution: string;
+  license: string;
+  sourceUrl: string;
+}
+
 export type ListDetectionsParams = {
 limit?: number;
 /**
@@ -348,7 +525,7 @@ limit?: number;
 sessionId?: number | null;
 };
 
-export type ListCameraDetectionsParams = {
+export type ListDispatchesParams = {
 limit?: number;
 };
 

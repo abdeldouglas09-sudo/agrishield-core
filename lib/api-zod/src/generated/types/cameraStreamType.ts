@@ -14,4 +14,5 @@ export const CameraStreamType = {
   mjpeg: 'mjpeg',
   http_snapshot: 'http_snapshot',
   simulated: 'simulated',
+  video_file: 'video_file',
 } as const;

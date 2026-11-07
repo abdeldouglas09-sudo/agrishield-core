@@ -6,12 +6,13 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type CreateCameraBodyStreamType = typeof CreateCameraBodyStreamType[keyof typeof CreateCameraBodyStreamType];
+export type CameraUpdateStreamType = typeof CameraUpdateStreamType[keyof typeof CameraUpdateStreamType];
 
 
-export const CreateCameraBodyStreamType = {
+export const CameraUpdateStreamType = {
   rtsp: 'rtsp',
   mjpeg: 'mjpeg',
   http_snapshot: 'http_snapshot',
   simulated: 'simulated',
+  video_file: 'video_file',
 } as const;

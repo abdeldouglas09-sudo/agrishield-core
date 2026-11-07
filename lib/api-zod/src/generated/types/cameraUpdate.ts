@@ -5,12 +5,12 @@
  * Wild Hog Tracker API
  * OpenAPI spec version: 0.1.0
  */
-import type { UpdateCameraBodyStreamType } from './updateCameraBodyStreamType';
+import type { CameraUpdateStreamType } from './cameraUpdateStreamType';
 
-export interface UpdateCameraBody {
+export interface CameraUpdate {
   name?: string;
   streamUrl?: string;
-  streamType?: UpdateCameraBodyStreamType;
+  streamType?: CameraUpdateStreamType;
   /** @nullable */
   latitude?: number | null;
   /** @nullable */
@@ -20,4 +20,5 @@ export interface UpdateCameraBody {
   isActive?: boolean;
   /** @nullable */
   notes?: string | null;
+  visionEnabled?: boolean;
 }

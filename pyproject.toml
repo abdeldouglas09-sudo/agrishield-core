@@ -1,0 +1,33 @@
+[project]
+name = "hog-tracker-vision-engine"
+version = "0.1.0"
+description = "Real-time YOLO wild hog detection service (artifacts/vision-engine) for the Wild Hog Tracker"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.162.2",
+    "lap>=0.5.14",
+    "opencv-python-headless>=5.0.0.93",
+    "requests>=2.34.2",
+    "torch>=2.15.0",
+    "torchvision>=0.29.2",
+    "ultralytics>=8.4.206",
+    "uvicorn>=0.54.0",
+]
+
+[tool.uv]
+# Only resolve for the Linux runtime used by Replit (dev + deployments).
+environments = ["sys_platform == 'linux'"]
+# Ultralytics depends on the GUI build of OpenCV, which needs libGL at import time.
+# Drop it and use the headless build instead (same `cv2` module, no GUI deps).
+override-dependencies = ["opencv-python; sys_platform == 'never'"]
+
+# CPU-only PyTorch wheels (~200 MB instead of ~2.5 GB of CUDA libraries).
+# Only torch/torchvision are pinned here; everything else comes from the default index.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]

@@ -30,6 +30,9 @@ export const ListDetectionsQueryParams = zod.object({
 export const ListDetectionsResponseItem = zod.object({
   "id": zod.number(),
   "sessionId": zod.number().nullish(),
+  "cameraId": zod.number().nullish(),
+  "sourceType": zod.string().optional().describe('Where the detection came from (drone, camera, vision)'),
+  "newHogCount": zod.number().nullish().describe('For vision-engine detections, the number of newly confirmed unique hogs (tracked across frames) in this event. Total hog counts use this instead of hogCount when present.'),
   "imageBase64": zod.string().nullish(),
   "imageUrl": zod.string().nullish(),
   "hogsDetected": zod.boolean(),
@@ -70,6 +73,9 @@ export const GetDetectionParams = zod.object({
 export const GetDetectionResponse = zod.object({
   "id": zod.number(),
   "sessionId": zod.number().nullish(),
+  "cameraId": zod.number().nullish(),
+  "sourceType": zod.string().optional().describe('Where the detection came from (drone, camera, vision)'),
+  "newHogCount": zod.number().nullish().describe('For vision-engine detections, the number of newly confirmed unique hogs (tracked across frames) in this event. Total hog counts use this instead of hogCount when present.'),
   "imageBase64": zod.string().nullish(),
   "imageUrl": zod.string().nullish(),
   "hogsDetected": zod.boolean(),
@@ -105,7 +111,7 @@ export const GetDroneStatusResponse = zod.object({
   "id": zod.number(),
   "isConnected": zod.boolean(),
   "isTracking": zod.boolean(),
-  "trackingMode": zod.enum(['idle', 'follow', 'hover', 'return_home']),
+  "trackingMode": zod.enum(['idle', 'follow', 'hover', 'return_home', 'patrol', 'circle', 'grid', 'dispatch', 'orbit']),
   "latitude": zod.number().nullish(),
   "longitude": zod.number().nullish(),
   "altitude": zod.number().nullish(),
@@ -176,7 +182,7 @@ export const ListCamerasResponseItem = zod.object({
   "id": zod.number(),
   "name": zod.string(),
   "streamUrl": zod.string(),
-  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated', 'video_file']),
   "latitude": zod.number().nullish(),
   "longitude": zod.number().nullish(),
   "locationLabel": zod.string().nullish(),
@@ -184,6 +190,8 @@ export const ListCamerasResponseItem = zod.object({
   "notes": zod.string().nullish(),
   "lastSnapshotAt": zod.coerce.date().nullish(),
   "lastSnapshotBase64": zod.string().nullish(),
+  "visionEnabled": zod.boolean().describe('When true the YOLO vision engine continuously processes this feed'),
+  "visionEnabledAt": zod.coerce.date().nullish(),
   "createdAt": zod.coerce.date()
 })
 export const ListCamerasResponse = zod.array(ListCamerasResponseItem)
@@ -195,12 +203,13 @@ export const ListCamerasResponse = zod.array(ListCamerasResponseItem)
 export const CreateCameraBody = zod.object({
   "name": zod.string(),
   "streamUrl": zod.string(),
-  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']).optional(),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated', 'video_file']).optional(),
   "latitude": zod.number().nullish(),
   "longitude": zod.number().nullish(),
   "locationLabel": zod.string().nullish(),
   "isActive": zod.boolean().optional(),
-  "notes": zod.string().nullish()
+  "notes": zod.string().nullish(),
+  "visionEnabled": zod.boolean().optional()
 })
 
 
@@ -215,7 +224,7 @@ export const GetCameraResponse = zod.object({
   "id": zod.number(),
   "name": zod.string(),
   "streamUrl": zod.string(),
-  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated', 'video_file']),
   "latitude": zod.number().nullish(),
   "longitude": zod.number().nullish(),
   "locationLabel": zod.string().nullish(),
@@ -223,6 +232,8 @@ export const GetCameraResponse = zod.object({
   "notes": zod.string().nullish(),
   "lastSnapshotAt": zod.coerce.date().nullish(),
   "lastSnapshotBase64": zod.string().nullish(),
+  "visionEnabled": zod.boolean().describe('When true the YOLO vision engine continuously processes this feed'),
+  "visionEnabledAt": zod.coerce.date().nullish(),
   "createdAt": zod.coerce.date()
 })
 
@@ -237,19 +248,20 @@ export const UpdateCameraParams = zod.object({
 export const UpdateCameraBody = zod.object({
   "name": zod.string().optional(),
   "streamUrl": zod.string().optional(),
-  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']).optional(),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated', 'video_file']).optional(),
   "latitude": zod.number().nullish(),
   "longitude": zod.number().nullish(),
   "locationLabel": zod.string().nullish(),
   "isActive": zod.boolean().optional(),
-  "notes": zod.string().nullish()
+  "notes": zod.string().nullish(),
+  "visionEnabled": zod.boolean().optional()
 })
 
 export const UpdateCameraResponse = zod.object({
   "id": zod.number(),
   "name": zod.string(),
   "streamUrl": zod.string(),
-  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated']),
+  "streamType": zod.enum(['rtsp', 'mjpeg', 'http_snapshot', 'simulated', 'video_file']),
   "latitude": zod.number().nullish(),
   "longitude": zod.number().nullish(),
   "locationLabel": zod.string().nullish(),
@@ -257,6 +269,8 @@ export const UpdateCameraResponse = zod.object({
   "notes": zod.string().nullish(),
   "lastSnapshotAt": zod.coerce.date().nullish(),
   "lastSnapshotBase64": zod.string().nullish(),
+  "visionEnabled": zod.boolean().describe('When true the YOLO vision engine continuously processes this feed'),
+  "visionEnabledAt": zod.coerce.date().nullish(),
   "createdAt": zod.coerce.date()
 })
 
@@ -295,6 +309,9 @@ export const AnalyzeCameraParams = zod.object({
 export const AnalyzeCameraResponse = zod.object({
   "id": zod.number(),
   "sessionId": zod.number().nullish(),
+  "cameraId": zod.number().nullish(),
+  "sourceType": zod.string().optional().describe('Where the detection came from (drone, camera, vision)'),
+  "newHogCount": zod.number().nullish().describe('For vision-engine detections, the number of newly confirmed unique hogs (tracked across frames) in this event. Total hog counts use this instead of hogCount when present.'),
   "imageBase64": zod.string().nullish(),
   "imageUrl": zod.string().nullish(),
   "hogsDetected": zod.boolean(),
@@ -318,15 +335,12 @@ export const ListCameraDetectionsParams = zod.object({
   "id": zod.coerce.number()
 })
 
-export const listCameraDetectionsQueryLimitDefault = 50;
-
-export const ListCameraDetectionsQueryParams = zod.object({
-  "limit": zod.coerce.number().default(listCameraDetectionsQueryLimitDefault)
-})
-
 export const ListCameraDetectionsResponseItem = zod.object({
   "id": zod.number(),
   "sessionId": zod.number().nullish(),
+  "cameraId": zod.number().nullish(),
+  "sourceType": zod.string().optional().describe('Where the detection came from (drone, camera, vision)'),
+  "newHogCount": zod.number().nullish().describe('For vision-engine detections, the number of newly confirmed unique hogs (tracked across frames) in this event. Total hog counts use this instead of hogCount when present.'),
   "imageBase64": zod.string().nullish(),
   "imageUrl": zod.string().nullish(),
   "hogsDetected": zod.boolean(),
@@ -522,5 +536,132 @@ export const UpdateSessionResponse = zod.object({
   "totalDetections": zod.number(),
   "totalHogs": zod.number()
 })
+
+
+/**
+ * @summary List recent drone dispatches (newest first)
+ */
+export const listDispatchesQueryLimitDefault = 20;
+
+export const ListDispatchesQueryParams = zod.object({
+  "limit": zod.coerce.number().default(listDispatchesQueryLimitDefault)
+})
+
+export const ListDispatchesResponseItem = zod.object({
+  "id": zod.number(),
+  "cameraId": zod.number().nullish(),
+  "cameraName": zod.string().nullish(),
+  "detectionId": zod.number().nullish(),
+  "trackId": zod.number().nullish().describe('Vision-engine track id of the hog that triggered the dispatch'),
+  "confidence": zod.number(),
+  "targetLatitude": zod.number(),
+  "targetLongitude": zod.number(),
+  "targetLabel": zod.string().nullish(),
+  "status": zod.enum(['en_route', 'on_station', 'completed', 'cancelled', 'failed']),
+  "statusReason": zod.string().nullish(),
+  "distanceM": zod.number().nullish().describe('Distance from the drone to the target when the dispatch was issued'),
+  "etaSeconds": zod.number().nullish(),
+  "createdAt": zod.coerce.date(),
+  "arrivedAt": zod.coerce.date().nullish(),
+  "completedAt": zod.coerce.date().nullish()
+})
+export const ListDispatchesResponse = zod.array(ListDispatchesResponseItem)
+
+
+/**
+ * @summary Recall the drone from an active dispatch
+ */
+export const CancelDispatchParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const CancelDispatchResponse = zod.object({
+  "id": zod.number(),
+  "cameraId": zod.number().nullish(),
+  "cameraName": zod.string().nullish(),
+  "detectionId": zod.number().nullish(),
+  "trackId": zod.number().nullish().describe('Vision-engine track id of the hog that triggered the dispatch'),
+  "confidence": zod.number(),
+  "targetLatitude": zod.number(),
+  "targetLongitude": zod.number(),
+  "targetLabel": zod.string().nullish(),
+  "status": zod.enum(['en_route', 'on_station', 'completed', 'cancelled', 'failed']),
+  "statusReason": zod.string().nullish(),
+  "distanceM": zod.number().nullish().describe('Distance from the drone to the target when the dispatch was issued'),
+  "etaSeconds": zod.number().nullish(),
+  "createdAt": zod.coerce.date(),
+  "arrivedAt": zod.coerce.date().nullish(),
+  "completedAt": zod.coerce.date().nullish()
+})
+
+
+/**
+ * Served by the Python vision-engine service. Annotated live video for a camera is available as MJPEG at /api/vision/streams/{cameraId}/mjpeg (use it as an img src).
+ * @summary Vision engine status, model pipeline and live per-stream metrics
+ */
+export const GetVisionStatusResponse = zod.object({
+  "online": zod.boolean(),
+  "version": zod.string(),
+  "startedAt": zod.coerce.date(),
+  "uptimeSeconds": zod.number(),
+  "modelsReady": zod.boolean(),
+  "modelError": zod.string().nullish(),
+  "pipeline": zod.object({
+  "mode": zod.enum(['two_stage', 'direct']).describe('two_stage = animal detector + ImageNet hog classifier on each tracked crop; direct = a custom detector that already has a hog\/pig\/boar class'),
+  "detectorModel": zod.string(),
+  "classifierModel": zod.string().nullish(),
+  "device": zod.string(),
+  "imageSize": zod.number(),
+  "detectionThreshold": zod.number(),
+  "hogThreshold": zod.number(),
+  "dispatchThreshold": zod.number(),
+  "dispatchCooldownSeconds": zod.number(),
+  "confirmFrames": zod.number(),
+  "maxFps": zod.number()
+}),
+  "bridge": zod.object({
+  "apiServerUrl": zod.string(),
+  "connected": zod.boolean(),
+  "lastSyncAt": zod.coerce.date().nullish(),
+  "lastError": zod.string().nullish(),
+  "eventsSent": zod.number(),
+  "eventsFailed": zod.number()
+}),
+  "streams": zod.array(zod.object({
+  "cameraId": zod.number(),
+  "cameraName": zod.string(),
+  "streamType": zod.string(),
+  "state": zod.enum(['starting', 'running', 'reconnecting', 'completed', 'error', 'stopped']),
+  "error": zod.string().nullish(),
+  "startedAt": zod.coerce.date(),
+  "fps": zod.number().describe('Frames analysed per second'),
+  "inferenceMs": zod.number().describe('Average model time per analysed frame'),
+  "framesProcessed": zod.number(),
+  "hogsInView": zod.number(),
+  "uniqueHogs": zod.number().describe('Unique hogs confirmed by the tracker since this stream started'),
+  "maxConfidence": zod.number().describe('Highest hog confidence currently in view (0 when none)'),
+  "lastDetectionAt": zod.coerce.date().nullish(),
+  "lastDispatchAt": zod.coerce.date().nullish(),
+  "progress": zod.number().nullish().describe('Playback progress 0-1 for video files, null for live streams'),
+  "frameWidth": zod.number().nullish(),
+  "frameHeight": zod.number().nullish()
+}))
+})
+
+
+/**
+ * @summary Bundled test videos that can be used as camera feeds (streamType video_file)
+ */
+export const ListVisionSamplesResponseItem = zod.object({
+  "id": zod.string(),
+  "name": zod.string(),
+  "description": zod.string(),
+  "streamUrl": zod.string().describe('Value to use as a camera streamUrl with streamType video_file'),
+  "durationSeconds": zod.number(),
+  "attribution": zod.string(),
+  "license": zod.string(),
+  "sourceUrl": zod.string()
+})
+export const ListVisionSamplesResponse = zod.array(ListVisionSamplesResponseItem)
 
 

@@ -1,4 +1,10 @@
-import { useGetDetectionStats, useGetDroneStatus, useListDetections } from "@workspace/api-client-react";
+import { useState } from "react";
+import {
+  useGetDetectionStats, useGetDroneStatus, useListDetections, useListDispatches,
+  getGetDetectionStatsQueryKey, getGetDroneStatusQueryKey, getListDetectionsQueryKey, getListDispatchesQueryKey,
+} from "@workspace/api-client-react";
+import { useLiveEvent } from "@/lib/live-events";
+import { TickerNumber, DispatchBanner } from "@/components/vision/vision-shared";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Activity, Target, AlertTriangle, Battery, Navigation, Crosshair } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -6,16 +12,27 @@ import { Badge } from "@/components/ui/badge";
 
 export default function Dashboard() {
   const { data: stats, isLoading: statsLoading } = useGetDetectionStats({
-    query: { refetchInterval: 5000 }
+    query: { queryKey: getGetDetectionStatsQueryKey(), refetchInterval: 5000 }
   });
 
+  const [newHogs, setNewHogs] = useState<{ n: number; k: number } | null>(null);
+  useLiveEvent("detection", (det) => {
+    const n = det.newHogCount ?? 0;
+    if (n > 0) setNewHogs((p) => ({ n, k: (p?.k ?? 0) + 1 }));
+  });
+
+  const { data: dispatches } = useListDispatches({ limit: 1 }, {
+    query: { queryKey: getListDispatchesQueryKey({ limit: 1 }), refetchInterval: 5000 }
+  });
+  const latestDispatch = dispatches?.[0];
+
   const { data: drone, isLoading: droneLoading } = useGetDroneStatus({
-    query: { refetchInterval: 5000 }
+    query: { queryKey: getGetDroneStatusQueryKey(), refetchInterval: 5000 }
   });
 
   const { data: detections, isLoading: detectionsLoading } = useListDetections(
     { limit: 4 },
-    { query: { refetchInterval: 5000 } }
+    { query: { queryKey: getListDetectionsQueryKey({ limit: 4 }), refetchInterval: 5000 } }
   );
 
   return (
@@ -29,7 +46,7 @@ export default function Dashboard() {
           <CardContent className="p-4 flex items-center justify-between">
             <div>
               <p className="text-xs text-muted-foreground uppercase tracking-wider">Total Hogs</p>
-              {statsLoading ? <Skeleton className="h-8 w-16 mt-1" /> : <p className="text-2xl font-bold text-secondary">{stats?.totalHogsDetected || 0}</p>}
+              {statsLoading ? <Skeleton className="h-8 w-16 mt-1" /> : <p className="text-2xl font-bold text-secondary flex items-baseline gap-2"><TickerNumber testId="text-total-hogs" value={stats?.totalHogsDetected || 0} />{newHogs && <span key={newHogs.k} className="hud-in text-xs text-secondary/80">+{newHogs.n}</span>}</p>}
             </div>
             <Target className="w-8 h-8 text-secondary/50" />
           </CardContent>
@@ -62,6 +79,8 @@ export default function Dashboard() {
           </CardContent>
         </Card>
       </div>
+
+      {latestDispatch && <DispatchBanner dispatch={latestDispatch} />}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <Card className="md:col-span-2 bg-card/40 border-border">

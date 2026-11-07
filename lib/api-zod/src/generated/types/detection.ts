@@ -11,6 +11,15 @@ export interface Detection {
   /** @nullable */
   sessionId?: number | null;
   /** @nullable */
+  cameraId?: number | null;
+  /** Where the detection came from (drone, camera, vision) */
+  sourceType?: string;
+  /**
+     * For vision-engine detections, the number of newly confirmed unique hogs (tracked across frames) in this event. Total hog counts use this instead of hogCount when present.
+     * @nullable
+     */
+  newHogCount?: number | null;
+  /** @nullable */
   imageBase64?: string | null;
   /** @nullable */
   imageUrl?: string | null;
