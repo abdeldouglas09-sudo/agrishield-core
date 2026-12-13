@@ -1,0 +1,151 @@
+"""Drone status and control API for the TypeScript dashboard (api-server).
+
+The Python engine owns the drone. The dashboard reads state and sends operator
+commands here; it never speaks MAVLink itself.
+
+    GET  /api/drone            telemetry, link health, mission, failsafe status
+    POST /api/drone/command    {"command": "rtl"|"land"|"hold"|"abort"|"recall"|"disarm"|"force_disarm"|"set_mode",
+                                "mode": "LOITER"}            (mode only for set_mode)
+    POST /api/drone/dispatch   {"lat": .., "lon": .., "label": "..", "ref": "ts-dispatch:12", "confidence": 0.9}
+
+Authentication: the api-server sends `x-vision-token`, an HMAC of the shared
+SESSION_SECRET (same scheme as artifacts/api-server/src/lib/vision-engine.ts).
+A browser can instead use the local dashboard's Basic auth (web.password).
+If neither SESSION_SECRET nor web.password is set the API is open, like the
+local dashboard: set one before the drone flies for real.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import logging
+import os
+import secrets
+from typing import TYPE_CHECKING
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from .mission import MissionTarget
+
+if TYPE_CHECKING:
+    from .app import AgriShield
+
+log = logging.getLogger(__name__)
+
+TOKEN_HEADER = "x-vision-token"
+TOKEN_CONTEXT = b"hog-tracker-vision-engine"
+
+
+def shared_token(secret: str | None = None) -> str | None:
+    secret = secret if secret is not None else os.environ.get("SESSION_SECRET", "")
+    if not secret:
+        return None
+    return hmac.new(secret.encode("utf-8"), TOKEN_CONTEXT, hashlib.sha256).hexdigest()
+
+
+class CommandBody(BaseModel):
+    command: str = Field(pattern="^(rtl|land|hold|abort|recall|disarm|force_disarm|set_mode)$")
+    mode: str | None = Field(default=None, max_length=20)
+    reason: str = Field(default="", max_length=200)
+
+
+class DispatchBody(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    label: str = Field(default="dashboard dispatch", max_length=120)
+    camera: str = Field(default="dashboard", max_length=120)
+    ref: str | None = Field(default=None, max_length=64)
+    confidence: float = Field(default=0.0, ge=0, le=1)
+    manual: bool = True
+
+
+def create_drone_router(shield: "AgriShield") -> APIRouter:
+    router = APIRouter(prefix="/api/drone")
+    password = shield.cfg.web.password
+
+    def auth(request: Request) -> None:
+        token = shared_token()
+        given = request.headers.get(TOKEN_HEADER, "")
+        if token and given and hmac.compare_digest(given, token):
+            return
+        if password:
+            hdr = request.headers.get("authorization", "")
+            if hdr.lower().startswith("basic "):
+                try:
+                    user, _, pw = base64.b64decode(hdr[6:]).decode("utf-8").partition(":")
+                except Exception:
+                    user, pw = "", ""
+                if secrets.compare_digest(user, "admin") and secrets.compare_digest(pw, password):
+                    return
+        if not token and not password:
+            return
+        raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Basic"})
+
+    deps = [Depends(auth)]
+
+    @router.get("", dependencies=deps)
+    def drone_status() -> dict:
+        v = shield.vehicle
+        failsafe = getattr(shield, "failsafe", None)
+        return {
+            "enabled": v is not None,
+            "type": v.kind if v is not None else "off",
+            "telemetry": v.telemetry().to_dict() if v is not None else None,
+            "link": v.link_health() if v is not None else None,
+            "missions": shield.missions.status() if shield.missions else None,
+            "failsafe": failsafe.status() if failsafe is not None and hasattr(failsafe, "status") else None,
+        }
+
+    @router.post("/command", dependencies=deps)
+    def command(body: CommandBody) -> dict:
+        v = shield.vehicle
+        if v is None:
+            raise HTTPException(409, "drone is disabled (drone.type: off)")
+        c = body.command
+        log.warning("operator command from dashboard: %s%s", c, f" {body.mode}" if body.mode else "")
+        missions = shield.missions
+        # A mode change away from GUIDED makes the mission runner stand down on its
+        # own (same rule as a pilot takeover), so these go straight to the vehicle.
+        if c == "recall" or (c == "rtl" and missions is not None and missions.busy):
+            ok = bool(missions and missions.recall()) or v.rtl()
+        elif c == "rtl":
+            ok = v.rtl()
+        elif c == "land":
+            ok = v.land()
+        elif c == "hold":
+            ok = v.hold()
+        elif c == "abort":
+            if missions is not None and missions.busy:
+                missions.recall()
+            ok = v.abort(body.reason or "dashboard abort")
+        elif c == "disarm":
+            ok = v.disarm(force=False)
+        elif c == "force_disarm":
+            ok = v.disarm(force=True)
+        else:  # set_mode
+            if not body.mode:
+                raise HTTPException(400, "mode is required for set_mode")
+            ok = v.set_mode(body.mode)
+        shield.store.add("operator", f"أمر من لوحة التحكم: {c}" + (f" {body.mode}" if body.mode else ""),
+                         command=c, mode=body.mode, ok=ok)
+        if not ok:
+            raise HTTPException(409, f"drone did not accept '{c}'")
+        return {"ok": True, "telemetry": v.telemetry().to_dict()}
+
+    @router.post("/dispatch", dependencies=deps)
+    def dispatch(body: DispatchBody) -> dict:
+        if shield.missions is None:
+            raise HTTPException(409, "drone is disabled (drone.type: off)")
+        target = MissionTarget(body.lat, body.lon, body.label, body.camera, event_id=body.ref,
+                               confidence=body.confidence)
+        ok, reason, mission = shield.missions.request(target, manual=body.manual)
+        if not ok:
+            raise HTTPException(409, reason)
+        shield.store.add("dispatch", f"🚁 إرسال من لوحة التحكم: {body.label}", mission_id=mission.id,
+                         target_lat=body.lat, target_lon=body.lon, ref=body.ref)
+        return {"ok": True, "mission": mission.to_dict()}
+
+    return router
