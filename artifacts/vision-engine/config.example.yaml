@@ -24,6 +24,9 @@ cameras:
     hfov_deg: 95                  # horizontal field of view (Tapo C500/C510W ~ 95-100)
     vfov_deg: 55
     max_range_m: 80
+    # Tapo app: turn OFF Smart Tracking / Auto-Tracking and Patrol for this camera.
+    # If it can move on its own, set this to false (drone then goes to the camera itself).
+    fixed_orientation: true
 
   # Any other camera works with a plain URL:
   # - name: "Field cam"
@@ -44,14 +47,25 @@ cameras:
 # dashboard and in alerts, `dispatch: true` sends the drone.
 # Tip: don't add sheep/cow/goat unless you need them: the model then tends to
 # call wild boar "cow" or "sheep".
+# Livestock: "wild boar" boxes taller than max_height_m (measured in metres
+# from the camera aim) are ignored, so cattle, horses and deer that the model
+# mislabels as boar never launch the drone. Needs lat/lon + heading_deg.
 watch:
-  - { label: "wild boar",  name: "خنزير بري",   dispatch: true, aliases: ["boar", "feral pig", "hog"] }
+  - { label: "wild boar",  name: "خنزير بري",   dispatch: true, aliases: ["boar", "feral pig", "feral hog", "hog"],
+      min_height_m: 0.2, max_height_m: 1.2 }
   - { label: "person",     name: "شخص",        dispatch: true }
   - { label: "motorcycle", name: "دراجة نارية", dispatch: true }
   - { label: "car",        name: "سيارة",       dispatch: false, aliases: ["truck", "pickup truck"] }
   - { label: "dog",        name: "كلب",         dispatch: false }
   - { label: "fox",        name: "ثعلب",        dispatch: false }
   - { label: "jackal",     name: "ابن آوى",     dispatch: false }
+  # Cattle / horse ranch: list livestock as `exclude: true`. They are detected,
+  # shown as grey "ignored" boxes, and never alert or launch the drone. Test on
+  # your own footage first: with livestock words the model can call a hog "cow".
+  # - { label: "cattle", name: "أبقار", exclude: true, aliases: ["cow", "calf", "bull"] }
+  # - { label: "horse",  name: "خيل",   exclude: true }
+  # - { label: "goat",   name: "ماعز",  exclude: true, aliases: ["sheep"] }
+  # - { label: "deer",   name: "غزال",  exclude: true }
 
 detector:
   # yoloe-11m-seg.pt finds ANY label/alias listed above, no training needed.
@@ -96,6 +110,21 @@ safety:
   max_mission_s: 600
   cooldown_s: 120               # minimum seconds between automatic launches
   min_dispatch_conf: 0.5        # confidence needed to launch the drone
+  # Failsafes. ArduPilot's own BATT_FS_*, FS_GCS_ENABLE and FENCE_* must ALSO be set on the drone.
+  land_battery_pct: 15          # land where it is at or below this
+  return_reserve_pct: 8         # extra battery kept on top of what the trip home needs
+  wind_margin: 0.3              # +30% energy on the way home for headwind
+  fallback_drain_pct_per_min: 4 # until the real drain is measured in flight
+  max_alt_m: 120                # max height above home (FAA Part 107: 400 ft)
+  fence_margin_m: 50            # in flight, come home beyond max_distance_m + this
+  link_loss_s: 10               # seconds without heartbeat before the link counts as lost
+  # Farm boundary, at least 3 [lat, lon] points. Leave empty for none.
+  boundary: []
+  #  - [31.9510, 35.9280]
+  #  - [31.9510, 35.9350]
+  #  - [31.9460, 35.9350]
+  #  - [31.9460, 35.9280]
+  boundary_margin_m: 150        # allowed flight outside the boundary (pushing hogs out)
 
 notify:
   telegram:
