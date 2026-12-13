@@ -9,6 +9,8 @@ stops all transmissions (link loss), `signing_key` signs everything it sends.
 from __future__ import annotations
 
 import math
+import socket
+import sys
 import threading
 import time
 
@@ -26,6 +28,16 @@ class FakeAutopilot:
                  sysid: int = 1, signing_key: bytes | None = None):
         # Send to the GCS, which listens with udpin on `port`.
         self.conn = mavutil.mavlink_connection(f"udpout:127.0.0.1:{port}", source_system=sysid, source_component=1)
+        if sys.platform == "win32":
+            # On Windows pymavlink binds a udpout socket to 0.0.0.0:<destination port>,
+            # i.e. the same port the GCS listens on, so on loopback the GCS's replies
+            # go back to itself. Give the fake autopilot its own ephemeral port.
+            self.conn.port.close()
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind(("127.0.0.1", 0))
+            sock.setblocking(False)
+            self.conn.port = sock
+            self.conn.fd = sock.fileno()
         if signing_key is not None:
             self.conn.setup_signing(signing_key, sign_outgoing=True)
         self.sysid = sysid
