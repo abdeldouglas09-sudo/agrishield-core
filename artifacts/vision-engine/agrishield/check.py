@@ -36,6 +36,12 @@ def run_check(cfg: AppConfig) -> int:
             print(f"         ! {cam.name} has no lat/lon: alerts only, the drone cannot be sent")
         elif cam.heading_deg is None:
             print(f"         ! {cam.name} has no heading_deg: the drone flies to the camera itself, not to the object")
+        elif not cam.fixed_orientation:
+            print(f"         ! {cam.name} has fixed_orientation: false: the drone flies to the camera itself, "
+                  "and hog size checks are off")
+        if cam.tapo is not None and cam.fixed_orientation and cam.heading_deg is not None:
+            print(f"         ! {cam.name}: in the Tapo app turn OFF Smart Tracking (Auto-Tracking) and Patrol, "
+                  "or the GPS position of every detection will be wrong")
 
     print("Detector:")
     try:
