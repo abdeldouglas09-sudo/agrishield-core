@@ -165,6 +165,15 @@ class DroneConfig:
     #   "/dev/ttyUSB0"          USB telemetry radio (Linux), "COM5" on Windows
     connection: str = "udpin:0.0.0.0:14550"
     baud: int = 57600
+    # Only talk to this MAVLink system id (SYSID_THISMAV). Empty = first drone heard.
+    # Set it when several drones share one radio / mavlink-router.
+    target_sysid: int | None = None
+    # Our own system id on the link (255 = ground station convention).
+    source_system: int = 255
+    # MAVLink 2 signing: 64 hex chars, or a passphrase (same as Mission Planner).
+    # Use ${MAVLINK_SIGNING_KEY} to keep it out of this file.
+    signing_key: str = ""
+    require_signing: bool = False   # drop unsigned packets (set once the drone signs too)
     takeoff_alt_m: float = 25.0
     cruise_speed_ms: float = 8.0
     arrive_radius_m: float = 6.0

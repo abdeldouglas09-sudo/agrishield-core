@@ -2,13 +2,33 @@ import { db, dispatchesTable, droneCommandsTable, type Dispatch } from "@workspa
 import { desc, eq, inArray } from "drizzle-orm";
 import { simController } from "./sim-controller";
 import { haversineDistance } from "./drone-simulator";
+import { FlightEngineError, type EngineMission } from "./flight-engine";
 import { logger } from "./logger";
 
 // ─── Dispatch service ─────────────────────────────────────────────────────────
 //
-// Turns high-confidence vision detections into drone missions on the simulator:
-//   en_route → on_station (orbiting the target) → completed
-// with cancelled (operator recall) and failed (could not fly / aborted) exits.
+// Turns high-confidence vision detections into drone missions. The mission is
+// flown by the Python flight engine (simulated or real drone, whichever it is
+// configured for), which also runs every preflight check and failsafe. This
+// file only records the dispatch and mirrors the engine's mission state:
+//   en_route → on_station (watching the target) → completed
+// with cancelled (operator recall) and failed (refused / aborted) exits.
+
+const REF_PREFIX = "ts-dispatch:";
+/** GUESS: engine default drone.cruise_speed_ms; only used for the ETA estimate. */
+const ENGINE_CRUISE_SPEED_MS = 8;
+
+/** Engine mission state → dashboard dispatch status. */
+const MISSION_TO_DISPATCH: Record<string, Dispatch["status"] | null> = {
+  queued: "en_route",
+  launching: "en_route",
+  transit: "en_route",
+  on_station: "on_station",
+  returning: null, // keep on_station until the engine reports the end
+  completed: "completed",
+  cancelled: "cancelled",
+  failed: "failed",
+};
 
 const ACTIVE_STATUSES = ["en_route", "on_station"] as const;
 
@@ -86,15 +106,17 @@ export async function requestDispatch(req: DispatchRequest): Promise<DispatchOut
   if (req.targetLatitude == null || req.targetLongitude == null) {
     return failWith("Camera has no coordinates. Set a latitude and longitude on the camera to enable dispatch.");
   }
-  if (simController.mavlink.isSitlConnected) {
-    return failWith("A real autopilot (SITL/MAVLink) is connected. Automatic simulated dispatch is disabled; command the drone manually.");
+  const engine = simController.engine;
+  if (!engine.reachable) {
+    return failWith("The AgriShield flight engine (Python) is not reachable, so no drone can be sent.");
+  }
+  if (!engine.droneConnected) {
+    return failWith("The flight engine has no drone link right now (no heartbeat).");
   }
 
-  if (!simController.isRunning) simController.start();
-  const sim = simController.simulator;
-  const t = sim.getTelemetry();
-  const distanceM = haversineDistance(t.latitude, t.longitude, req.targetLatitude, req.targetLongitude);
-  const etaSeconds = Math.max(0, distanceM - sim.ORBIT_RADIUS_M) / sim.dispatchSpeedMs;
+  const t = simController.lastTelemetry;
+  const distanceM = t ? haversineDistance(t.latitude, t.longitude, req.targetLatitude, req.targetLongitude) : null;
+  const etaSeconds = distanceM != null ? distanceM / ENGINE_CRUISE_SPEED_MS : null;
 
   const [row] = await db
     .insert(dispatchesTable)
@@ -108,48 +130,65 @@ export async function requestDispatch(req: DispatchRequest): Promise<DispatchOut
     })
     .returning();
 
-  await db.insert(droneCommandsTable).values({
-    command: "dispatch",
-    parameters: JSON.stringify({
-      dispatchId: row.id,
-      cameraId: req.cameraId,
-      latitude: req.targetLatitude,
-      longitude: req.targetLongitude,
-      confidence: Number(req.confidence.toFixed(3)),
-      trackId: req.trackId,
-    }),
-    status: "executed",
+  const params = JSON.stringify({
+    dispatchId: row.id,
+    cameraId: req.cameraId,
+    latitude: req.targetLatitude,
+    longitude: req.targetLongitude,
+    confidence: Number(req.confidence.toFixed(3)),
+    trackId: req.trackId,
   });
 
-  sim.dispatchTo({
-    dispatchId: row.id,
-    lat: req.targetLatitude,
-    lng: req.targetLongitude,
-    label: req.targetLabel ?? undefined,
-  });
-  broadcast(row);
-  logger.info(
-    { dispatchId: row.id, cameraId: req.cameraId, confidence: req.confidence, distanceM: Math.round(distanceM) },
-    "Drone dispatched to hog sighting",
-  );
-  return { created: true, dispatch: row };
+  try {
+    const res = await engine.dispatch({
+      lat: req.targetLatitude,
+      lon: req.targetLongitude,
+      label: req.targetLabel ?? "hog sighting",
+      camera: req.cameraName ?? (req.cameraId != null ? `camera ${req.cameraId}` : "dashboard"),
+      ref: `${REF_PREFIX}${row.id}`,
+      confidence: Math.max(0, Math.min(1, req.confidence)),
+      manual: false,
+    });
+    await db.insert(droneCommandsTable).values({ command: "dispatch", parameters: params, status: "executed" });
+    broadcast(row);
+    logger.info(
+      { dispatchId: row.id, missionId: res.mission.id, cameraId: req.cameraId, confidence: req.confidence,
+        distanceM: distanceM != null ? Math.round(distanceM) : null },
+      "Drone dispatched to hog sighting (flight engine mission)",
+    );
+    return { created: true, dispatch: row };
+  } catch (err) {
+    const reason = err instanceof FlightEngineError ? `Flight engine refused: ${err.message}` : `Flight engine error: ${String(err)}`;
+    await db.insert(droneCommandsTable).values({ command: "dispatch", parameters: params, status: "failed" });
+    const failed = await setStatus(row.id, { status: "failed", statusReason: reason, completedAt: new Date() });
+    logger.warn({ dispatchId: row.id, reason }, "Dispatch refused by flight engine");
+    return { created: true, dispatch: failed ?? row };
+  }
 }
 
 /** Operator recall. Returns null when the dispatch does not exist. */
-export async function cancelDispatch(id: number): Promise<{ dispatch: Dispatch | null; conflict: boolean }> {
+export async function cancelDispatch(id: number): Promise<{ dispatch: Dispatch | null; conflict: boolean; error?: string }> {
   const [row] = await db.select().from(dispatchesTable).where(eq(dispatchesTable.id, id)).limit(1);
   if (!row) return { dispatch: null, conflict: false };
   if (!ACTIVE_STATUSES.includes(row.status as (typeof ACTIVE_STATUSES)[number])) {
     return { dispatch: row, conflict: true };
   }
-  if (simController.simulator.activeDispatch?.dispatchId === id) {
-    simController.simulator.cancelDispatch();
+  let recalled = true;
+  try {
+    await simController.engine.command("recall");
+  } catch (err) {
+    // 409 = the engine has no mission running (already ended): still close the row.
+    recalled = err instanceof FlightEngineError && err.status === 409;
+    if (!recalled) logger.error({ err, id }, "Recall could not reach the flight engine");
   }
   await db.insert(droneCommandsTable).values({
     command: "recall",
     parameters: JSON.stringify({ dispatchId: id }),
-    status: "executed",
+    status: recalled ? "executed" : "failed",
   });
+  if (!recalled) {
+    return { dispatch: row, conflict: false, error: "Flight engine not reachable: recall NOT delivered. Use the RC transmitter." };
+  }
   const updated = await setStatus(id, {
     status: "cancelled",
     statusReason: "Recalled by operator",
@@ -158,24 +197,21 @@ export async function cancelDispatch(id: number): Promise<{ dispatch: Dispatch |
   return { dispatch: updated, conflict: false };
 }
 
-/** Wire simulator mission events to dispatch rows. Call once at startup. */
+/** Mirror flight-engine mission state onto dispatch rows. Call once at startup. */
 export function initDispatchService(): void {
-  const sim = simController.simulator;
-
-  sim.on("dispatch_arrived", (id: number) => {
-    setStatus(id, { status: "on_station", arrivedAt: new Date() }).catch((err) =>
-      logger.error({ err, id }, "Failed to mark dispatch on station"),
-    );
-  });
-  sim.on("dispatch_complete", (id: number) => {
-    setStatus(id, { status: "completed", completedAt: new Date() }).catch((err) =>
-      logger.error({ err, id }, "Failed to complete dispatch"),
-    );
-  });
-  sim.on("dispatch_aborted", (id: number, reason: string) => {
-    setStatus(id, { status: "failed", statusReason: reason, completedAt: new Date() }).catch((err) =>
-      logger.error({ err, id }, "Failed to mark dispatch aborted"),
-    );
+  simController.engine.on("mission", (m: EngineMission) => {
+    const ref = m.target?.event_id ?? "";
+    if (!ref.startsWith(REF_PREFIX)) return; // a mission the engine started itself (its own cameras)
+    const id = Number(ref.slice(REF_PREFIX.length));
+    const status = MISSION_TO_DISPATCH[m.state];
+    if (!Number.isInteger(id) || !status) return;
+    const patch: Partial<typeof dispatchesTable.$inferInsert> = { status };
+    if (status === "on_station") patch.arrivedAt = new Date((m.arrived_at ?? Date.now() / 1000) * 1000);
+    if (status === "completed" || status === "cancelled" || status === "failed") {
+      patch.completedAt = new Date((m.ended_at ?? Date.now() / 1000) * 1000);
+      if (m.reason) patch.statusReason = m.reason;
+    }
+    setStatus(id, patch).catch((err) => logger.error({ err, id }, "Failed to mirror engine mission state"));
   });
 
   // Missions do not survive a restart: close out anything left in flight.

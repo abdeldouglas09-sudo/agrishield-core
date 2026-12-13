@@ -20,11 +20,10 @@ if (Number.isNaN(port) || port <= 0) {
 // Create an HTTP server manually so we can attach the WebSocket server to it
 const server = http.createServer(app);
 
-// Initialize SimController: attaches WebSocket server + starts MAVLink UDP bridge
+// Attach the WebSocket server and start polling the Python flight engine,
+// which owns the drone (MAVLink link, simulator, missions, failsafes).
+// The TypeScript demo simulator only runs when started from the Simulation page.
 simController.init(server);
-
-// Auto-start simulator on boot so the frontend has live data immediately
-simController.start();
 
 // Vision engine integration: dispatch missions + a demo test-video camera
 initDispatchService();
@@ -32,10 +31,7 @@ void ensureVisionTestCamera();
 
 server.listen(port, () => {
   logger.info({ port }, "Server listening");
-  logger.info(
-    { mavlinkPort: simController.simulator.config.mavlinkPort },
-    "MAVLink UDP bridge ready — connect ArduPilot/PX4 SITL to this port"
-  );
+  logger.info({ flightEngine: simController.engine.baseUrl }, "Drone state comes from the Python flight engine");
 });
 
 server.on("error", (err: NodeJS.ErrnoException) => {

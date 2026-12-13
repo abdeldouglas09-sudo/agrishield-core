@@ -174,3 +174,35 @@ watch:
 ## تنبيه قانوني وأمان
 
 الطيران الآلي بدون طيار يراقب بالعين ممنوع أو مقيّد في كثير من الدول. التزم بقوانين الطيران المدني في بلدك، وأبقِ الطيار وجهاز التحكم جاهزين دائماً. النظام للتحري والمراقبة فقط.
+
+## Drone link and the web dashboard (English)
+
+The Python engine owns the drone: MAVLink link, simulator, missions and
+failsafes. The TypeScript dashboard (`artifacts/api-server` + `artifacts/hog-tracker`)
+only shows state and forwards operator commands.
+
+**MAVLink link (`agrishield/vehicle_mavlink.py`).** Connection strings: `/dev/ttyUSB0`
+or `COM5` (telemetry radio), `udpin:0.0.0.0:14550` (SITL / MAVProxy / Mission Planner
+forwarding), `udpout:192.168.4.1:14550` (WiFi bridges), `tcp:127.0.0.1:5760` (SITL).
+It speaks MAVLink 2, sends a 1 Hz ground-station heartbeat (so ArduPilot's
+`FS_GCS_ENABLE` can bring the drone home if this computer dies), locks onto one
+drone (`drone.target_sysid`, else the first one heard), reopens a silent serial/TCP
+link after 10 s, supports MAVLink 2 signing (`drone.signing_key`), and reports who
+changed the flight mode, so an RC mode switch is seen as a pilot takeover
+(`mode_source`, `rc_override`). Commands: GUIDED/AUTO/RTL/LAND/BRAKE modes, arm,
+disarm (force), takeoff, goto, ROI, speed, mission upload and start, abort
+(hold, then RTL).
+
+Two drones on one `udpin` port: replies go to whichever sent last, so give each
+drone its own port, or put mavlink-router in front and set `target_sysid`.
+
+**Dashboard link (`agrishield/drone_api.py`).** `GET /api/drone`,
+`POST /api/drone/command` (`rtl`, `land`, `hold`, `abort`, `recall`, `disarm`,
+`force_disarm`, `set_mode`) and `POST /api/drone/dispatch`. The api-server polls it
+at 2 Hz (`VISION_ENGINE_URL`, default `http://127.0.0.1:8090`) and authenticates
+with an HMAC of `SESSION_SECRET`: set the same `SESSION_SECRET` for both processes.
+With neither `SESSION_SECRET` nor `web.password` set, the API is open.
+
+Tests without hardware: `python -m pytest tests -q` (includes a fake MAVLink
+autopilot over real UDP).
+

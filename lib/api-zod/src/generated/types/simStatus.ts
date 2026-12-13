@@ -5,20 +5,22 @@
  * Wild Hog Tracker API
  * OpenAPI spec version: 0.1.0
  */
+import type { SimStatusEngineDroneType } from './simStatusEngineDroneType';
 import type { SimStatusFlightPattern } from './simStatusFlightPattern';
 import type { SimStatusMode } from './simStatusMode';
 
 export interface SimStatus {
   running: boolean;
+  /** engine = Python flight engine reachable (it owns the drone); simulation = UI demo simulator only */
   mode: SimStatusMode;
   flightPattern: SimStatusFlightPattern;
-  sitlConnected: boolean;
+  engineReachable: boolean;
+  engineUrl: string;
   /** @nullable */
-  sitlHost?: string | null;
+  engineDroneType?: SimStatusEngineDroneType;
+  engineDroneConnected: boolean;
   /** @nullable */
-  sitlPort?: number | null;
-  mavlinkListening: boolean;
-  mavlinkPort: number;
+  engineError?: string | null;
   detectionLoopEnabled: boolean;
   detectionIntervalSeconds: number;
   tickRateHz: number;

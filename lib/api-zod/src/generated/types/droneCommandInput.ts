@@ -8,6 +8,7 @@
 import type { DroneCommandInputCommand } from './droneCommandInputCommand';
 
 export interface DroneCommandInput {
+  /** Forwarded to the Python flight engine. return_home and hover are legacy aliases of rtl and hold. force_disarm stops the motors even in the air. */
   command: DroneCommandInputCommand;
   /** JSON string of command parameters */
   parameters?: string;

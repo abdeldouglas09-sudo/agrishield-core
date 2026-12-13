@@ -3,8 +3,28 @@ import { db } from "@workspace/db";
 import { droneStatusTable, droneCommandsTable } from "@workspace/db";
 import { desc, eq } from "drizzle-orm";
 import { SendDroneCommandBody } from "@workspace/api-zod";
+import { simController } from "../lib/sim-controller";
+import { FlightEngineError, trackingModeFor, type EngineCommand } from "../lib/flight-engine";
+import { logger } from "../lib/logger";
+
+// ─── Drone routes ─────────────────────────────────────────────────────────────
+//
+// The drone belongs to the Python flight engine. Commands are forwarded to it
+// and only recorded here; nothing in this server flies the drone.
 
 const router = Router();
+
+/** Dashboard command → engine command. Legacy names are kept for old clients. */
+const ENGINE_COMMANDS: Record<string, EngineCommand> = {
+  rtl: "rtl",
+  return_home: "rtl",
+  land: "land",
+  hold: "hold",
+  hover: "hold",
+  abort: "abort",
+  disarm: "disarm",
+  force_disarm: "force_disarm",
+};
 
 async function ensureDroneStatus() {
   const existing = await db.select().from(droneStatusTable).limit(1);
@@ -12,13 +32,13 @@ async function ensureDroneStatus() {
     const [status] = await db
       .insert(droneStatusTable)
       .values({
-        isConnected: true,
+        isConnected: false,
         isTracking: false,
         trackingMode: "idle",
-        latitude: 30.2672,
-        longitude: -97.7431,
-        altitude: 30,
-        batteryLevel: 87,
+        latitude: null,
+        longitude: null,
+        altitude: null,
+        batteryLevel: null,
         speed: 0,
         heading: 0,
       })
@@ -30,70 +50,107 @@ async function ensureDroneStatus() {
 
 router.get("/status", async (_req, res) => {
   const status = await ensureDroneStatus();
-  res.json(status);
+  const engine = simController.engine;
+  const s = engine.lastStatus;
+  const t = s?.telemetry;
+  if (engine.reachable && t) {
+    // Live state straight from the engine (the DB row lags by up to 2 s).
+    const mission = s.missions?.mission ?? null;
+    res.json({
+      ...status,
+      isConnected: Boolean(t.connected),
+      isTracking: mission != null,
+      trackingMode: trackingModeFor(t.mode, mission?.state ?? null),
+      latitude: t.lat,
+      longitude: t.lon,
+      altitude: t.rel_alt_m,
+      batteryLevel: t.battery_pct,
+      speed: t.groundspeed_ms,
+      heading: t.heading_deg,
+      lastUpdated: new Date(engine.lastOkAt ?? Date.now()).toISOString(),
+    });
+    return;
+  }
+  res.json({ ...status, isConnected: false });
+});
+
+/** Full flight-engine view: link health, flight mode, pilot override, mission, failsafe. */
+router.get("/link", (_req, res) => {
+  const engine = simController.engine;
+  const s = engine.lastStatus;
+  const t = engine.reachable ? s?.telemetry ?? null : null;
+  res.json({
+    engineReachable: engine.reachable,
+    engineUrl: engine.baseUrl,
+    engineError: engine.reachable ? null : engine.lastError,
+    droneType: engine.reachable ? (s?.type ?? null) : null,
+    connected: Boolean(t?.connected),
+    armed: t?.armed ?? null,
+    mode: t?.mode ?? null,
+    modeSource: t?.mode_source ?? null,
+    rcOverride: t?.rc_override ?? null,
+    landed: t?.landed ?? null,
+    sysid: t?.sysid ?? null,
+    heartbeatAgeS: t?.heartbeat_age_s ?? null,
+    gpsFix: t?.gps_fix ?? null,
+    gpsSats: t?.gps_sats ?? null,
+    batteryPct: t?.battery_pct ?? null,
+    voltageV: t?.voltage_v ?? null,
+    batteryTempC: t?.battery_temp_c ?? null,
+    windSpeedMs: t?.wind_speed_ms ?? null,
+    windDirDeg: t?.wind_dir_deg ?? null,
+    lastMessage: t?.last_message || null,
+    link: engine.reachable ? (s?.link ?? null) : null,
+    mission: engine.reachable ? (s?.missions?.mission ?? null) : null,
+    failsafe: engine.reachable ? (s?.failsafe ?? null) : null,
+  });
 });
 
 router.post("/commands", async (req, res) => {
-  const body = SendDroneCommandBody.parse(req.body);
+  const parsed = SendDroneCommandBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Unknown drone command. Use rtl, land, hold, abort, disarm or force_disarm.", issues: parsed.error.issues.slice(0, 3) });
+    return;
+  }
+  const body = parsed.data;
+  const engineCmd = ENGINE_COMMANDS[body.command];
 
   const [command] = await db
     .insert(droneCommandsTable)
-    .values({
-      command: body.command,
-      parameters: body.parameters ?? null,
-      status: "acknowledged",
-    })
+    .values({ command: body.command, parameters: body.parameters ?? null, status: "pending" })
     .returning();
 
-  const status = await ensureDroneStatus();
-
-  const updates: Partial<typeof droneStatusTable.$inferInsert> = {
-    lastUpdated: new Date(),
+  const fail = async (status: number, error: string) => {
+    const [row] = await db
+      .update(droneCommandsTable)
+      .set({ status: "failed" })
+      .where(eq(droneCommandsTable.id, command.id))
+      .returning();
+    res.status(status).json({ error, command: row });
   };
 
-  switch (body.command) {
-    case "start_tracking":
-      updates.isTracking = true;
-      updates.trackingMode = "follow";
-      break;
-    case "stop_tracking":
-      updates.isTracking = false;
-      updates.trackingMode = "idle";
-      break;
-    case "hover":
-      updates.trackingMode = "hover";
-      updates.speed = 0;
-      break;
-    case "return_home":
-      updates.isTracking = false;
-      updates.trackingMode = "return_home";
-      break;
-    case "set_altitude":
-      try {
-        const params = JSON.parse(body.parameters ?? "{}");
-        if (params.altitude) updates.altitude = params.altitude;
-      } catch {}
-      break;
-    case "move_to":
-      try {
-        const params = JSON.parse(body.parameters ?? "{}");
-        if (params.latitude) updates.latitude = params.latitude;
-        if (params.longitude) updates.longitude = params.longitude;
-      } catch {}
-      break;
+  if (!engineCmd) {
+    await fail(409, `"${body.command}" is not a flight-engine command. Use RTL, LAND, HOLD, ABORT or a dispatch.`);
+    return;
   }
-
-  await db
-    .update(droneStatusTable)
-    .set(updates)
-    .where(eq(droneStatusTable.id, status.id));
-
-  await db
+  try {
+    let reason: string | undefined;
+    try { reason = (JSON.parse(body.parameters ?? "{}") as { reason?: string }).reason; } catch { /* ignore */ }
+    await simController.engine.command(engineCmd, { reason: reason ?? "dashboard operator" });
+  } catch (err) {
+    const status = err instanceof FlightEngineError ? (err.status === 409 ? 409 : 502) : 502;
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.warn({ command: body.command, err: msg }, "Drone command failed");
+    await fail(status, msg);
+    return;
+  }
+  const [row] = await db
     .update(droneCommandsTable)
     .set({ status: "executed" })
-    .where(eq(droneCommandsTable.id, command.id));
-
-  res.json({ ...command, status: "executed" });
+    .where(eq(droneCommandsTable.id, command.id))
+    .returning();
+  void simController.engine.poll();
+  res.json(row);
 });
 
 router.get("/commands/history", async (_req, res) => {

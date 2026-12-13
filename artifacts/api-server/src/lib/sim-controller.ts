@@ -1,5 +1,5 @@
 import { DroneSimulator, defaultSimConfig, type DroneTelemetry } from "./drone-simulator";
-import { MavLinkBridge } from "./mavlink-bridge";
+import { FlightEngineClient } from "./flight-engine";
 import { TelemetryBroadcaster } from "./telemetry-broadcaster";
 import { DetectionLoop } from "./detection-loop";
 import { db } from "@workspace/db";
@@ -10,19 +10,24 @@ import { logger } from "./logger";
 
 // ─── SimController singleton ──────────────────────────────────────────────────
 //
-// Wires together: DroneSimulator → TelemetryBroadcaster → WebSocket clients
-//                 MavLinkBridge  → DroneSimulator (when SITL connected)
-//                 DetectionLoop  → AI detection run + broadcast
+// Wires together: FlightEngineClient → TelemetryBroadcaster → WebSocket clients
+//                 DroneSimulator     → TelemetryBroadcaster (UI demo only)
+//                 DetectionLoop      → AI detection run + broadcast
+//
+// The Python engine (artifacts/vision-engine) owns the drone: MAVLink, its own
+// simulator, missions and failsafes. This TypeScript DroneSimulator is only a
+// UI demo for when the engine is not running; it never flies anything, and it
+// is stopped as soon as the engine is reachable.
 
-type SimMode = "simulation" | "sitl" | "real";
+type SimMode = "simulation" | "engine" | "offline";
 
 class SimController {
   readonly simulator: DroneSimulator;
-  readonly mavlink: MavLinkBridge;
+  readonly engine: FlightEngineClient;
   readonly broadcaster: TelemetryBroadcaster;
   readonly detectionLoop: DetectionLoop;
 
-  private _mode: SimMode = "simulation";
+  private _mode: SimMode = "offline";
   private _startedAt: Date | null = null;
   private _dbFlushInterval: NodeJS.Timeout | null = null;
   private _lastTelemetry: DroneTelemetry | null = null;
@@ -30,47 +35,62 @@ class SimController {
   constructor() {
     const cfg = defaultSimConfig();
     this.simulator = new DroneSimulator(cfg);
-    this.mavlink = new MavLinkBridge(cfg.mavlinkPort);
+    this.engine = new FlightEngineClient();
     this.broadcaster = new TelemetryBroadcaster();
     this.detectionLoop = new DetectionLoop(cfg.detectionIntervalSeconds, cfg.detectionLoopEnabled);
   }
 
   get mode(): SimMode { return this._mode; }
   get isRunning(): boolean { return this.simulator.running; }
+  get lastTelemetry(): DroneTelemetry | null { return this._lastTelemetry; }
 
   /** Call once after the HTTP server is created. */
   init(httpServer: Server): void {
     this.broadcaster.attach(httpServer);
     this._wireEvents();
-    this._startMavLinkBridge();
+    this.engine.start();
+    this._startDbFlush();
   }
 
+  /** Start the UI demo simulator. Refused while the Python flight engine is reachable. */
   start(): void {
     if (this.simulator.running) return;
+    if (this.engine.reachable) {
+      logger.warn("Demo simulator not started: the Python flight engine is running and owns the drone");
+      return;
+    }
     this._startedAt = new Date();
     this.simulator.start();
-    this._startDbFlush();
-    logger.info("Drone simulator started");
+    this._mode = "simulation";
+    logger.info("Demo drone simulator started (UI only)");
   }
 
   stop(): void {
     this.simulator.stop();
     this.detectionLoop.stop();
+    if (this._mode === "simulation") this._mode = "offline";
+    logger.info("Demo drone simulator stopped");
+  }
+
+  /** Stop everything (tests / shutdown). */
+  shutdown(): void {
+    this.stop();
+    this.engine.stop();
     this._stopDbFlush();
-    logger.info("Drone simulator stopped");
   }
 
   getStatus() {
     const cfg = this.simulator.config;
+    const engine = this.engine.lastStatus;
     return {
       running: this.simulator.running,
       mode: this._mode,
       flightPattern: cfg.flightPattern,
-      sitlConnected: this.mavlink.isSitlConnected,
-      sitlHost: this.mavlink.remoteInfo?.address ?? null,
-      sitlPort: this.mavlink.remoteInfo?.port ?? null,
-      mavlinkListening: this.mavlink.isListening,
-      mavlinkPort: this.mavlink.port,
+      engineReachable: this.engine.reachable,
+      engineUrl: this.engine.baseUrl,
+      engineDroneType: this.engine.reachable ? (engine?.type ?? null) : null,
+      engineDroneConnected: this.engine.droneConnected,
+      engineError: this.engine.reachable ? null : this.engine.lastError,
       detectionLoopEnabled: this.detectionLoop.enabled,
       detectionIntervalSeconds: this.detectionLoop.intervalSeconds,
       tickRateHz: this.simulator.TICK_RATE_HZ,
@@ -98,33 +118,31 @@ class SimController {
       logger.warn({ batteryPct: pct }, "Low battery — simulator hovering");
     });
 
-    // MAVLink → simulator injection (SITL takes over when connected)
-    this.mavlink.on("telemetry", (partial: Partial<DroneTelemetry>) => {
-      if (this.mavlink.isSitlConnected) {
-        this._mode = "sitl";
-        this.simulator.injectExternalTelemetry(partial);
+    // Python flight engine → dashboard (the real source of drone state)
+    this.engine.on("telemetry", (t: DroneTelemetry) => {
+      this._lastTelemetry = t;
+      this.broadcaster.broadcastTelemetry(t);
+      this.detectionLoop.updateTelemetry(t);
+    });
+
+    this.engine.on("reachable", (reachable: boolean) => {
+      if (reachable) {
+        if (this.simulator.running) {
+          logger.info("Python flight engine reachable: stopping the demo simulator");
+          this.simulator.stop();
+        }
+        this._mode = "engine";
+        logger.info({ url: this.engine.baseUrl }, "Python flight engine connected");
+      } else {
+        this._mode = this.simulator.running ? "simulation" : "offline";
+        logger.warn({ url: this.engine.baseUrl, err: this.engine.lastError }, "Python flight engine not reachable");
       }
+      this.broadcaster.broadcast("engine_status", this.getStatus());
     });
 
-    this.mavlink.on("sitl_connected", (info: { address: string; port: number }) => {
-      this._mode = "sitl";
-      logger.info(info, "SITL connected — switching to MAVLink telemetry");
-      this.broadcaster.broadcast("sitl_connected", { host: info.address, port: info.port });
-    });
-
-    this.mavlink.on("sitl_disconnected", () => {
-      this._mode = "simulation";
-      logger.info("SITL disconnected — reverting to simulation");
-      this.broadcaster.broadcast("sitl_disconnected", {});
-    });
-
-    this.mavlink.on("error", (err: Error) => {
-      // Port in use is non-fatal — just log
-      logger.warn({ err: err.message }, "MAVLink bridge error");
-    });
-
-    this.mavlink.on("listening", (port: number) => {
-      logger.info({ port }, "MAVLink UDP bridge listening for SITL");
+    this.engine.on("drone_connection", (connected: boolean) => {
+      logger.info({ connected }, connected ? "Drone link up (via flight engine)" : "Drone link down (via flight engine)");
+      this.broadcaster.broadcast(connected ? "drone_connected" : "drone_lost", this.getStatus());
     });
 
     // Detection loop → DB write + WS broadcast
@@ -155,23 +173,19 @@ class SimController {
     });
   }
 
-  private _startMavLinkBridge(): void {
-    try {
-      this.mavlink.start();
-    } catch (err) {
-      logger.warn({ err }, "Could not start MAVLink bridge");
-    }
-  }
-
-  /** Flush current simulator telemetry to the drone_status table every 2s. */
+  /** Flush the current drone telemetry (engine or demo sim) to the drone_status table every 2s. */
   private _startDbFlush(): void {
     this._dbFlushInterval = setInterval(async () => {
       const t = this._lastTelemetry;
       if (!t) return;
+      const fresh = Date.now() - t.timestamp < 5000;
       try {
         const existing = await db.select({ id: droneStatusTable.id }).from(droneStatusTable).limit(1);
         if (existing.length === 0) return;
+        const battery = this.engine.droneConnected ? this.engine.lastStatus?.telemetry?.battery_pct : t.batteryPct;
         await db.update(droneStatusTable).set({
+          isConnected: fresh && (this.engine.droneConnected || this.simulator.running),
+          batteryLevel: battery ?? null,
           latitude: t.latitude,
           longitude: t.longitude,
           altitude: t.altitudeM,

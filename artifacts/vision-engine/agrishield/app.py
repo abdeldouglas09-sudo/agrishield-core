@@ -266,7 +266,8 @@ class AgriShield:
         if d.type == "mavlink":
             from .vehicle_mavlink import MavlinkVehicle
 
-            return MavlinkVehicle(d.connection, d.baud)
+            return MavlinkVehicle(d.connection, d.baud, target_sysid=d.target_sysid, source_system=d.source_system,
+                                  signing_secret=d.signing_key, require_signing=d.require_signing)
         from .vehicle_sim import SimVehicle
 
         lat, lon = d.sim_home_lat, d.sim_home_lon
