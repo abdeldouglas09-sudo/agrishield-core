@@ -42,7 +42,10 @@ def main() -> None:
         cfg = load_fleet_config(data.get("fleet", data))
     n = a.drones or cfg.max_drones
     sim = FleetSim(cfg, n)
-    print(json.dumps(sim.coord.plan.summary(), indent=2))
+    if sim.coord.perimeter is not None:
+        print(json.dumps(sim.coord.perimeter.summary(), indent=2))
+    else:
+        print(json.dumps(sim.coord.plan.summary(), indent=2))
 
     if a.herd_at_min > 0:
         sim.run(a.herd_at_min * 60)
@@ -60,6 +63,8 @@ def main() -> None:
         if e["kind"] == "fleet_start":
             continue
         print(f"  {e['t'] / 60:7.1f} min  {e['kind']:<16} {e['drone'] or '':<4} {e['msg']}")
+    if sim.coord.perimeter is not None:
+        print("\npatrol rounds (late_s = seconds behind schedule):", sim.coord.patrols)
     print("\nunwatched seconds per sector:", {k: round(v) for k, v in sim.coord.uncovered_s.items()} or "none")
 
 

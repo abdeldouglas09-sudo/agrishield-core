@@ -8,5 +8,6 @@ fastapi>=0.115
 uvicorn>=0.30
 pyyaml>=6.0
 requests>=2.32
-# Only for YOLO-World models (*world*.pt). YOLOE (the default) does not need it:
-# clip @ git+https://github.com/ultralytics/CLIP.git
+# YOLOE text prompts (set_classes) need CLIP in current Ultralytics releases;
+# without it the first start tries to auto-install it and fails offline.
+clip @ git+https://github.com/ultralytics/CLIP.git

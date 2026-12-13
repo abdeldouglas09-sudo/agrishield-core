@@ -27,6 +27,21 @@ cameras:
     # Tapo app: turn OFF Smart Tracking / Auto-Tracking and Patrol for this camera.
     # If it can move on its own, set this to false (drone then goes to the camera itself).
     fixed_orientation: true
+    # Night: leave the Tapo night mode on "Auto" (IR). The engine notices the grey
+    # IR picture and sharpens it before detection. The C500 IR reaches ~30 m:
+    # beyond that at night it sees nothing, so place cameras to cover the fence
+    # within IR range, or add an IR floodlight.
+
+  # The drone's own camera (live video from the drone to this PC, e.g. RTSP from
+  # a Siyi gimbal or a companion computer). Its sightings confirm or clear what
+  # a fixed camera was unsure about. Position comes from the drone's GPS.
+  # - name: "Drone cam"
+  #   source: "rtsp://192.168.144.25:8554/main.264"
+  #   mount: drone
+  #   tilt_deg: 90                # gimbal pitch: 90 = straight down
+  #   hfov_deg: 62
+  #   vfov_deg: 48
+  #   kind: rgb                   # or "thermal" for a thermal gimbal camera (body heat)
 
   # Any other camera works with a plain URL:
   # - name: "Field cam"
@@ -45,20 +60,22 @@ cameras:
 # What to look for. `label` is what the AI model searches for (English),
 # `aliases` are extra words for the same thing, `name` is shown on the
 # dashboard and in alerts, `dispatch: true` sends the drone.
-# Tip: don't add sheep/cow/goat unless you need them: the model then tends to
-# call wild boar "cow" or "sheep".
+# `response`: herd (push out with drones), intruder (owner alert + police
+# number, never an automatic call), alert (notify only).
+# `verify: true`: not sure enough to act alone; a drone goes to look when it
+# crosses the virtual wall or comes closer.
 # Livestock: "wild boar" boxes taller than max_height_m (measured in metres
 # from the camera aim) are ignored, so cattle, horses and deer that the model
 # mislabels as boar never launch the drone. Needs lat/lon + heading_deg.
 watch:
-  - { label: "wild boar",  name: "خنزير بري",   dispatch: true, aliases: ["boar", "feral pig", "feral hog", "hog"],
-      min_height_m: 0.2, max_height_m: 1.2 }
-  - { label: "person",     name: "شخص",        dispatch: true }
-  - { label: "motorcycle", name: "دراجة نارية", dispatch: true }
+  - { label: "wild boar",  name: "خنزير بري",   dispatch: true, aliases: ["boar", "feral pig", "feral hog", "hog", "wild pig"],
+      min_height_m: 0.2, max_height_m: 1.2, response: herd }
+  - { label: "person",     name: "شخص",        dispatch: true, response: intruder }
+  - { label: "animal",     name: "حيوان غير محدد", verify: true, response: alert }
+  - { label: "motorcycle", name: "دراجة نارية", dispatch: true, response: intruder }
   - { label: "car",        name: "سيارة",       dispatch: false, aliases: ["truck", "pickup truck"] }
   - { label: "dog",        name: "كلب",         dispatch: false }
-  - { label: "fox",        name: "ثعلب",        dispatch: false }
-  - { label: "jackal",     name: "ابن آوى",     dispatch: false }
+  - { label: "coyote",     name: "كايوتي",      dispatch: false, aliases: ["fox"], response: alert }
   # Cattle / horse ranch: list livestock as `exclude: true`. They are detected,
   # shown as grey "ignored" boxes, and never alert or launch the drone. Test on
   # your own footage first: with livestock words the model can call a hog "cow".
@@ -77,10 +94,41 @@ detector:
   imgsz: 640
   min_conf: 0.3
   analysis_fps: 3               # lower (1-2) on a Raspberry Pi
+  # Two-stage detection: first find every animal (these extra words), then look
+  # again at each one close up to tell hog from livestock. Without it the model
+  # found 0-18 % of the hogs in the sample sounder video; with it 70-90 %.
+  recall_words: ["cow", "horse", "deer", "goat", "sheep", "animal"]
+  species_check: true
+  enhance: auto                 # sharpen night-IR / dusk / fog frames before detection
+
+# Virtual wall along safety.boundary: anything crossing it into the farm is
+# alerted, and an unidentified animal or unsure sighting sends the drone to look.
+wall:
+  enabled: true
+  outer_band_m: 30              # "at the wall" zone outside the line
+  hysteresis_m: 4               # must be this far inside to count (camera position error)
+
+# Drones stay on the ground in bad weather; airborne drones come home in a storm.
+# Wind comes from the drone (ArduPilot WIND), Open-Meteo (online: true) or a station.
+weather:
+  enabled: true
+  online: false                 # true = also ask Open-Meteo (needs internet; free, no key)
+  lat: null
+  lon: null
+  limits:
+    max_wind_ms: 10             # no launches above (~22 mph). GUESS: use your airframe's tested limit
+    max_gust_ms: 14
+    recall_wind_ms: 13          # airborne drones RTL above this
+    recall_gust_ms: 17
+    max_rain_mm_h: 2.5
+    ground_on_thunder: true
+    clear_after_s: 600          # 10 calm minutes before launching again
 
 threat:
   confirm_frames: 3             # frames an object must be seen before it counts
   require_approach: false       # true = only send the drone if the object is coming closer
+  verify_min_conf: 0.2          # between this and safety.min_dispatch_conf: drone goes to verify
+  degraded_confirm_conf: 0.6    # at night / in fog the camera needs this much to act alone
 
 drone:
   # sim     = simulated drone, to test everything first
@@ -131,6 +179,9 @@ notify:
     bot_token: ""               # from @BotFather
     chat_id: ""                 # your chat id
   webhook_url: ""
+  # Shown in intruder alerts for a one-tap call. The system NEVER calls by itself.
+  # Your county sheriff's non-emergency number is a good alternative to 911.
+  police_phone: "911"
 
 web:
   host: 0.0.0.0

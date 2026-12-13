@@ -38,6 +38,19 @@ python -m pytest tests/test_fleet.py -q
   the autopilot's own failsafe trusted (set FS_GCS_ENABLE=1 for RTL). Hot pack: RTL.
   Launch refused: drone parked as `fault` until `clear_fault()`.
 
+- **Perimeter "wall" patrols** (`perimeter.py`, `patrol.mode: perimeter`). Every
+  `interval_min` (30 or less) a patrol launches: the fence line is cut into one arc
+  per drone, each drone sweeps its arc `inset_m` inside the fence and RTLs to charge.
+  `plan_perimeter()` says how many drones the interval really needs (sortie + charge).
+  Sample: 200 acres, 4 drones: feasible. 5,000 acres: needs 8, or 4 with battery swaps.
+- **Verify looks** (`verify()` / `finish_verify()`). A camera that cannot confirm
+  something hands it to the fleet: the nearest airborne drone with battery diverts
+  (and resumes its arc afterwards) or a charged drone launches. A confirmed hog
+  group goes straight to herding.
+- **Weather gate**. With `FleetCoordinator(..., weather=WeatherGate(...))` no drone
+  launches in `no_launch`, and every airborne drone RTLs on `recall` (storm gusts,
+  thunder). Wind estimates from each drone's telemetry feed the gate.
+
 ## Guesses to replace with field data
 
 Everything marked GUESS in `config.py`: cruise speed, 30 min endurance,

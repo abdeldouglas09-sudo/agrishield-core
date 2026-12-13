@@ -105,3 +105,55 @@ def object_height_m(
         return None
     dep_top = tilt_deg + math.degrees(math.atan((2 * v_top - 1) * t))
     return max(0.0, height_m - distance * math.tan(math.radians(dep_top)))
+
+
+def project_from_air(
+    *,
+    lat: float,
+    lon: float,
+    alt_m: float,
+    heading_deg: float,
+    pitch_down_deg: float,
+    hfov_deg: float,
+    vfov_deg: float,
+    u: float,
+    v: float,
+    max_range_m: float = 400.0,
+) -> tuple[float, float, float] | None:
+    """Ground point seen at image position (u, v) by a camera on a drone.
+
+    The camera sits at `alt_m` above flat ground, looks along `heading_deg`
+    and is tilted `pitch_down_deg` below the horizon (90 = straight down, the
+    usual gimbal angle for a thermal survey). Unlike project_to_ground this
+    uses the full 3-D ray, so it stays correct at and near nadir.
+
+    Returns (lat, lon, ground distance from the point below the drone), or
+    None when the ray does not hit the ground within max_range_m.
+    """
+    if alt_m <= 0.5:
+        return None
+    p = math.radians(pitch_down_deg)
+    h = math.radians(heading_deg)
+    # Camera axes in a local east-north-up frame.
+    fwd = (math.sin(h) * math.cos(p), math.cos(h) * math.cos(p), -math.sin(p))
+    right = (math.cos(h), -math.sin(h), 0.0)
+    up = (math.sin(h) * math.sin(p), math.cos(h) * math.sin(p), math.cos(p))
+    x = (2 * u - 1) * math.tan(math.radians(hfov_deg) / 2)
+    y = (2 * v - 1) * math.tan(math.radians(vfov_deg) / 2)   # + = lower in the image
+    ray = tuple(fwd[i] + x * right[i] - y * up[i] for i in range(3))
+    if ray[2] >= -1e-6:
+        return None
+    s = alt_m / -ray[2]
+    east, north = ray[0] * s, ray[1] * s
+    d = math.hypot(east, north)
+    if d > max_range_m:
+        return None
+    bearing = math.degrees(math.atan2(east, north)) % 360.0
+    plat, plon = destination(lat, lon, bearing, d)
+    return plat, plon, d
+
+
+def metres_per_pixel_air(alt_m: float, pitch_down_deg: float, hfov_deg: float, width_px: int) -> float:
+    """Ground size of one pixel at the image centre for a drone camera."""
+    slant = alt_m / max(math.sin(math.radians(pitch_down_deg)), 0.05)
+    return 2 * slant * math.tan(math.radians(hfov_deg) / 2) / max(width_px, 1)

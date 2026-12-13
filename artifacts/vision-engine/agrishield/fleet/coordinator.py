@@ -17,6 +17,18 @@ Per-drone states:
     lost        no telemetry for `link_loss_s`; the autopilot's own failsafe
                 (FS_GCS / FS_THR) is trusted to bring it home
     fault       the autopilot refused a launch; left alone until clear_fault()
+    verifying   gone to look at something a camera could not confirm
+                (camera -> drone handoff); resumes its patrol or goes home after
+
+Patrol modes (fleet.patrol.mode):
+
+    sectors     original: drones hold sectors around the clock with battery handover
+    perimeter   scheduled "wall" patrols: every interval_min a patrol launches,
+                each drone sweeps one arc of the fence line and flies home to
+                charge (perimeter.py)
+
+Weather: with a WeatherGate attached, no drone launches while the gate says
+no_launch, and every airborne drone is sent home when it says recall.
 
 Safety rules match mission.py: the pilot always wins, and low battery or link
 loss always beat coverage.
@@ -37,6 +49,7 @@ from ..vehicle import Vehicle
 from . import energy, handover, herding
 from .config import FleetConfig
 from .geometry import XY, dist
+from .perimeter import Arc, PerimeterPlan, plan_perimeter, split_arcs
 from .sectors import FleetPlan, Sector, plan_fleet, resplit
 
 log = logging.getLogger(__name__)
@@ -46,7 +59,7 @@ log = logging.getLogger(__name__)
 # means something else is flying the drone, so it is treated like a pilot.
 PILOT_MODES = failsafe.PILOT_MODES
 FAILSAFE_MODES = failsafe.RECOVERY_MODES
-AIRBORNE_MANAGED = {"launching", "to_station", "on_duty", "herding"}
+AIRBORNE_MANAGED = {"launching", "to_station", "on_duty", "herding", "verifying"}
 GOTO_RESEND_S = 2.0
 ARRIVE_M = 8.0
 LAUNCH_TIMEOUT_S = 90.0
@@ -70,10 +83,20 @@ class Slot:
     join_herd: bool = False
     relief_requested: bool = False
     note: str = ""
+    # Perimeter patrol
+    arc: Arc | None = None
+    arc_passes_left: int = 0
+    arc_reversed: bool = False
+    # Verify look
+    verify_id: int | None = None
+    verify_point: XY | None = None
+    verify_arrived: float | None = None
+    resume_state: str | None = None     # what to go back to after the look
 
     def to_dict(self) -> dict:
         return {"id": self.id, "state": self.state, "sector": self.sector, "relieving": self.relieving,
-                "relieved_by": self.relieved_by, "note": self.note}
+                "relieved_by": self.relieved_by, "note": self.note, "arc": self.arc.name if self.arc else None,
+                "verify_id": self.verify_id}
 
 
 @dataclass
@@ -87,7 +110,8 @@ class Herd:
 
 class FleetCoordinator:
     def __init__(self, vehicles: dict[str, Vehicle], cfg: FleetConfig,
-                 on_event: Callable[[dict], None] | None = None, safety: SafetyConfig | None = None):
+                 on_event: Callable[[dict], None] | None = None, safety: SafetyConfig | None = None,
+                 weather=None):
         self.cfg = cfg
         self.spec = cfg.spec
         self.plan: FleetPlan = plan_fleet(cfg, available=len(vehicles))
@@ -105,6 +129,17 @@ class FleetCoordinator:
         self._stop = threading.Event()
         self.uncovered_s: dict[str, float] = {}
         self._ever_covered: set[str] = set()
+        self.weather = weather              # agrishield.weather.WeatherGate or None
+        self.weather_state = "ok"
+        self.perimeter: PerimeterPlan | None = None
+        if cfg.patrol.mode == "perimeter":
+            self.perimeter = plan_perimeter(self.plan.boundary, self.plan.home, self.spec, cfg.patrol,
+                                            len(vehicles), cfg.wind_speed_ms, cfg.wind_from_deg)
+        self.next_patrol_at: float | None = None
+        self.pending_arcs: list[Arc] = []
+        self.patrols: list[dict] = []       # start time, arcs launched, late by
+        self.verifies: dict[int, dict] = {}
+        self._verify_seq = 0
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -112,6 +147,15 @@ class FleetCoordinator:
         with self._lock:
             self.now = now
             self.running = True
+            if self.perimeter is not None:
+                self.next_patrol_at = now
+                self._event("fleet_start", None,
+                            f"perimeter patrols every {self.cfg.patrol.interval_min:.0f} min, "
+                            f"{self.perimeter.drones_per_patrol} drone(s) per patrol",
+                            plan=self.perimeter.summary())
+                for w in self.perimeter.warnings:
+                    self._event("plan_warning", None, w)
+                return
             self._set_sectors(resplit(self.plan, self.plan.active, self.cfg))
             self._event("fleet_start", None, f"{self.plan.active} sector(s), {self.plan.spares} spare(s)",
                         plan=self.plan.summary())
@@ -179,7 +223,64 @@ class FleetCoordinator:
             if self.herd:
                 lat, lon = self.frame.to_latlon(*self.herd.pos)
                 out["herd"] = {"lat": lat, "lon": lon, "drones": self.herd.drones, "push_deg": self.herd.push_deg}
+            out["weather"] = self.weather_state
+            if self.perimeter is not None:
+                out["perimeter"] = self.perimeter.summary()
+                out["next_patrol_in_s"] = None if self.next_patrol_at is None else round(self.next_patrol_at - self.now)
+                out["patrols"] = self.patrols[-10:]
+            out["verifies"] = list(self.verifies.values())[-10:]
             return out
+
+    def verify(self, lat: float, lon: float, now: float, label: str = "") -> tuple[bool, str, int | None]:
+        """Camera -> drone handoff: send the best drone to look at (lat, lon).
+        Prefers a drone already in the air (it diverts, then resumes); else
+        launches a charged one from the pad."""
+        with self._lock:
+            pt = self.frame.to_xy(lat, lon)
+            self._verify_seq += 1
+            vid = self._verify_seq
+            busy = [s for s in self.slots.values() if s.state == "verifying"
+                    and s.verify_point is not None and dist(s.verify_point, pt) < 60.0]
+            if busy:
+                return True, f"{busy[0].id} is already looking there", busy[0].verify_id
+            air = [s for s in self.slots.values() if s.state in ("on_duty", "to_station") and not s.relieved_by
+                   and not s.relieving and self._battery_ok_for_trip(s, pt)]
+            if air:
+                s = min(air, key=lambda o: dist(self._pos(o) or self.plan.home, pt))
+                s.resume_state = s.state
+                self._start_verify(s, vid, pt, label)
+                return True, f"{s.id} diverted to verify", vid
+            spare = self._pick_ready(pt)
+            if spare is None:
+                why = "weather" if not self._launch_allowed() else "no drone in the air with battery and none charged"
+                self.verifies[vid] = {"id": vid, "label": label, "state": "refused", "reason": why, "drone": None}
+                self._event("verify_refused", None, why)
+                return False, why, None
+            self._launch(spare, None)
+            if spare.state != "launching":
+                self.verifies[vid] = {"id": vid, "label": label, "state": "refused", "reason": "launch refused",
+                                      "drone": spare.id}
+                return False, "launch refused", None
+            spare.resume_state = None
+            self._start_verify(spare, vid, pt, label, launching=True)
+            return True, f"{spare.id} launched to verify", vid
+
+    def finish_verify(self, vid: int, result: str, label: str | None = None) -> None:
+        """Report what the drone camera saw: result 'confirmed' or 'not_found'.
+        A confirmed hog group is herded straight away."""
+        with self._lock:
+            v = self.verifies.get(vid)
+            if v is None:
+                return
+            v["state"], v["result_label"] = result, label
+            self._event("verify_result", v.get("drone"), f"{result} {label or ''}".strip())
+            if result == "confirmed" and label and self._is_hog(label) and self.herd is None:
+                lat, lon = v["lat"], v["lon"]
+                self.engage_herd(lat, lon, self.now)
+
+    @staticmethod
+    def _is_hog(label: str) -> bool:
+        return label.lower() in ("wild boar", "hog", "boar", "feral pig", "wild pig")
 
     def run_forever(self) -> threading.Thread:
         """Real-time loop for real drones."""
@@ -204,9 +305,12 @@ class FleetCoordinator:
         with self._lock:
             dt = max(0.0, now - self.now)
             self.now = now
+            self._weather_step()
             for s in self.slots.values():
                 self._safety(s)
-            if self.running:
+            if self.running and self.perimeter is not None:
+                self._patrol_schedule()
+            elif self.running:
                 self._rebalance()
                 self._handover()
                 self._fill_vacancies()
@@ -418,9 +522,13 @@ class FleetCoordinator:
             return
         pos = self._pos(s)
         if s.state == "launching":
-            if t.rel_alt_m >= self.spec.patrol_alt_m * 0.9:
+            if t.rel_alt_m >= self._launch_alt(s) * 0.9:
                 s.state, s.since, s.last_goto = "to_station", self.now, -1e9
                 s.vehicle.set_speed(self.spec.cruise_speed_ms)
+                if s.verify_point is not None:
+                    s.state = "verifying"
+                elif s.arc is not None:
+                    s.state = "on_duty"
                 if s.join_herd:
                     s.join_herd = False
                     if self.herd is not None and len(self.herd.drones) < 3:
@@ -431,9 +539,38 @@ class FleetCoordinator:
             elif self.now - s.since > LAUNCH_TIMEOUT_S:
                 self._rtl(s, "did not reach patrol altitude")
             return
-        alt = self.spec.patrol_alt_m
-        if s.state == "herding":
+        alt = self.cfg.patrol.alt_m or self.spec.patrol_alt_m
+        if s.state == "verifying":
+            alt = self.cfg.patrol.verify_alt_m
+            s.target = s.verify_point
+            if pos and s.verify_point and dist(pos, s.verify_point) <= ARRIVE_M:
+                if s.verify_arrived is None:
+                    s.verify_arrived = self.now
+                    v = self.verifies.get(s.verify_id)
+                    if v is not None:
+                        v["state"] = "on_station"
+                    self._event("verify_on_station", s.id, f"looking at verify #{s.verify_id}")
+                    s.vehicle.look_at(*self.frame.to_latlon(*s.verify_point))
+                elif self.now - s.verify_arrived >= self.cfg.patrol.verify_hold_s:
+                    self._end_verify(s)
+                    return
+        elif s.state == "herding":
             alt = self.cfg.herding.herd_alt_m
+        elif s.arc is not None and s.state in ("on_duty", "to_station"):
+            route = list(reversed(s.arc.points)) if s.arc_reversed else s.arc.points
+            s.patrol_idx = min(s.patrol_idx, len(route) - 1)
+            if pos and dist(pos, route[s.patrol_idx]) <= ARRIVE_M:
+                if s.patrol_idx == len(route) - 1:
+                    s.arc_passes_left -= 1
+                    if s.arc_passes_left <= 0:
+                        self._rtl(s, f"{s.arc.name} patrol done, back to charge")
+                        return
+                    s.arc_reversed, s.patrol_idx = not s.arc_reversed, 0
+                    route = list(reversed(s.arc.points)) if s.arc_reversed else s.arc.points
+                s.patrol_idx = min(s.patrol_idx + 1, len(route) - 1) if dist(pos, route[s.patrol_idx]) <= ARRIVE_M \
+                    else s.patrol_idx
+                s.last_goto = -1e9
+            s.target = route[s.patrol_idx]
         elif s.sector in self.sectors:
             sec = self.sectors[s.sector]
             if s.state == "to_station":
@@ -507,6 +644,8 @@ class FleetCoordinator:
         return not energy.launch_blockers(self.spec, t.battery_pct, getattr(t, "battery_temp_c", None))
 
     def _pick_ready(self, near: XY, exclude_ids: set[str] = frozenset()) -> Slot | None:  # type: ignore[assignment]
+        if not self._launch_allowed():
+            return None
         ready = [s for s in self.slots.values() if s.state == "ground" and s.id not in exclude_ids and self._ready(s)]
         if not ready:
             return None
@@ -516,8 +655,10 @@ class FleetCoordinator:
         s.sector, s.relieving, s.relieved_by, s.overlap_since, s.relief_requested = sector, relieving, None, None, False
         s.join_herd = join_herd
         s.patrol_idx, s.last_goto, s.target, s.note = 0, -1e9, None, ""
+        s.arc, s.arc_passes_left, s.arc_reversed = None, 0, False
+        s.verify_id, s.verify_point, s.verify_arrived, s.resume_state = None, None, None, None
         v = s.vehicle
-        if not v.set_mode("GUIDED") or not v.arm() or not v.takeoff(self.spec.patrol_alt_m):
+        if not v.set_mode("GUIDED") or not v.arm() or not v.takeoff(self.cfg.patrol.alt_m or self.spec.patrol_alt_m):
             self._event("launch_failed", s.id, "autopilot refused GUIDED/arm/takeoff")
             if v.telemetry().armed:
                 self._rtl(s, "launch aborted")
@@ -529,7 +670,7 @@ class FleetCoordinator:
                 self.slots[relieving].relieved_by = None
             return
         s.state, s.since = "launching", self.now
-        self._event("launch", s.id, ("to join herding" if join_herd else f"to {sector}")
+        self._event("launch", s.id, ("to join herding" if join_herd else f"to {sector}" if sector else "")
                     + (f" relieving {relieving}" if relieving else ""))
 
     def _rtl(self, s: Slot, reason: str) -> None:
@@ -548,10 +689,104 @@ class FleetCoordinator:
         s.relieved_by = None
         if state in ("ground", "returning", "pilot", "lost"):
             s.sector, s.relieving = None, None
+            if s.verify_id is not None and state != "ground":
+                v = self.verifies.get(s.verify_id)
+                if v is not None and v["state"] in ("flying", "on_station"):
+                    v["state"], v["reason"] = "aborted", reason
+            s.arc, s.verify_id, s.verify_point, s.verify_arrived, s.resume_state = None, None, None, None, None
         if self.herd and s.id in self.herd.drones and state != "herding":
             self.herd.drones.remove(s.id)
         if prev != state:
             self._event(state, s.id, reason)
+
+    # ── Weather, perimeter patrols, verify looks ─────────────────────────────
+
+    def _launch_allowed(self) -> bool:
+        return self.weather_state not in ("no_launch", "recall")
+
+    def _weather_step(self) -> None:
+        if self.weather is None:
+            return
+        for s in self.slots.values():
+            self.weather.report_telemetry(s.id, s.vehicle.telemetry())
+        v = self.weather.evaluate(self.now)
+        if v.state != self.weather_state:
+            self._event("weather", None, f"{v.state}: {'; '.join(v.reasons)}")
+            if v.must_recall:
+                self.herd = None
+                for s in self.slots.values():
+                    if s.state in AIRBORNE_MANAGED:
+                        self._rtl(s, "weather recall: " + "; ".join(v.reasons))
+                self.pending_arcs = []
+        self.weather_state = v.state
+
+    def _launch_alt(self, s: Slot) -> float:
+        if s.verify_point is not None:
+            return min(self.cfg.patrol.verify_alt_m, self.cfg.patrol.alt_m or self.spec.patrol_alt_m)
+        return self.cfg.patrol.alt_m or self.spec.patrol_alt_m
+
+    def _patrol_schedule(self) -> None:
+        cfg = self.cfg.patrol
+        if self.next_patrol_at is not None and self.now >= self.next_patrol_at:
+            if self.pending_arcs:
+                self._event("patrol_late", None, f"{len(self.pending_arcs)} arc(s) of the last patrol never "
+                            "launched (no charged drone / weather)")
+            k = self.perimeter.drones_per_patrol
+            rnd = len(self.patrols)
+            # Rotate where the arcs start so the joins between arcs move each round.
+            offset = (rnd % 2) * self.perimeter.perimeter_m / (2 * k)
+            self.pending_arcs = split_arcs(self.plan.boundary, k, cfg.inset_m, offset)
+            self.patrols.append({"round": rnd + 1, "due": round(self.now), "launched": 0, "late_s": None})
+            self.next_patrol_at += cfg.interval_min * 60.0
+            if self.next_patrol_at <= self.now:       # fell behind (e.g. weather): restart the cadence
+                self.next_patrol_at = self.now + cfg.interval_min * 60.0
+        while self.pending_arcs:
+            arc = self.pending_arcs[0]
+            s = self._pick_ready(arc.start)
+            if s is None:
+                break
+            self._launch(s, None)
+            if s.state != "launching":
+                continue
+            self.pending_arcs.pop(0)
+            s.arc, s.arc_passes_left, s.note = arc, max(1, cfg.passes), arc.name
+            p = self.patrols[-1]
+            p["launched"] += 1
+            if p["late_s"] is None:
+                p["late_s"] = round(self.now - p["due"])
+            self._event("patrol_launch", s.id, f"{arc.name} ({arc.length_m / 1000:.1f} km), round {p['round']}")
+
+    def _battery_ok_for_trip(self, s: Slot, pt: XY) -> bool:
+        pos = self._pos(s)
+        t = s.vehicle.telemetry()
+        if pos is None or t.battery_pct is None:
+            return False
+        trip = energy.leg_cost_pct(dist(pos, pt), self.spec) \
+            + energy.drain_pct_per_s(self.spec) * self.cfg.patrol.verify_hold_s
+        th = handover.thresholds(pt, pt, self.plan.home, self.spec, overlap_s=0.0)
+        return t.battery_pct - trip > th.must_leave_pct
+
+    def _start_verify(self, s: Slot, vid: int, pt: XY, label: str, launching: bool = False) -> None:
+        s.verify_id, s.verify_point, s.verify_arrived = vid, pt, None
+        if not launching:
+            s.state, s.since, s.last_goto = "verifying", self.now, -1e9
+        lat, lon = self.frame.to_latlon(*pt)
+        self.verifies[vid] = {"id": vid, "label": label, "lat": lat, "lon": lon, "drone": s.id, "state": "flying",
+                              "requested": round(self.now, 1)}
+        self._event("verify_start", s.id, f"verify #{vid} {label}".strip())
+
+    def _end_verify(self, s: Slot) -> None:
+        v = self.verifies.get(s.verify_id)
+        if v is not None and v["state"] == "on_station":
+            v["state"] = "looked"          # finish_verify() fills in what was seen
+        resume = s.resume_state
+        s.verify_id, s.verify_point, s.verify_arrived, s.resume_state = None, None, None, None
+        s.last_goto = -1e9
+        if resume in ("on_duty", "to_station") and (s.arc is not None or s.sector in self.sectors):
+            s.state, s.since = resume if s.arc is not None else "to_station", self.now
+            self._event("verify_done", s.id, "back to patrol")
+        else:
+            self._rtl(s, "verify look done")
 
     def _track_coverage(self, dt: float) -> None:
         """Seconds each sector had no drone patrolling it, counted from the
