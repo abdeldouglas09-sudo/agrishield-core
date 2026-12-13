@@ -85,7 +85,7 @@ export default function SimulationPage() {
       <div>
         <h2 className="text-xl font-bold tracking-wider uppercase">Simulation Control</h2>
         <p className="text-xs text-muted-foreground uppercase tracking-wider mt-0.5">
-          DroneSimulator · MAVLink/SITL Bridge · Detection Loop
+          Demo Simulator (UI only) · Python Flight Engine · Detection Loop
         </p>
       </div>
 
@@ -140,40 +140,41 @@ export default function SimulationPage() {
           </div>
         </div>
 
-        {/* Right: MAVLink SITL status */}
+        {/* Right: Python flight engine status (it owns the drone) */}
         <div className="bg-card border border-border rounded p-4 space-y-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-mono uppercase tracking-wider text-muted-foreground">MAVLink / SITL Bridge</span>
-            {status?.sitlConnected ? <Wifi className="w-4 h-4 text-green-400" /> : <WifiOff className="w-4 h-4 text-muted-foreground" />}
+            <span className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Flight Engine (Python)</span>
+            {status?.engineDroneConnected ? <Wifi className="w-4 h-4 text-green-400" /> : <WifiOff className="w-4 h-4 text-muted-foreground" />}
           </div>
 
           <div className="space-y-3 text-xs font-mono">
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">UDP Bridge</span>
-              <StatusBadge ok={status?.mavlinkListening ?? false} label={status?.mavlinkListening ? "Listening" : "Off"} />
+              <span className="text-muted-foreground">Engine</span>
+              <StatusBadge ok={status?.engineReachable ?? false} label={status?.engineReachable ? "Reachable" : "Offline"} />
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">SITL Connected</span>
-              <StatusBadge ok={status?.sitlConnected ?? false} label={status?.sitlConnected ? "Connected" : "Waiting"} />
+              <span className="text-muted-foreground">Drone Link</span>
+              <StatusBadge ok={status?.engineDroneConnected ?? false} label={status?.engineDroneConnected ? "Heartbeat OK" : "No heartbeat"} />
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">UDP Port</span>
-              <span className="text-foreground">{status?.mavlinkPort ?? 14550}</span>
+              <span className="text-muted-foreground">Drone Type</span>
+              <span className="text-foreground uppercase">{status?.engineDroneType ?? "—"}</span>
             </div>
-            {status?.sitlHost && (
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">SITL Host</span>
-                <span className="text-green-400">{status.sitlHost}:{status.sitlPort}</span>
-              </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Engine URL</span>
+              <span className="text-foreground">{status?.engineUrl ?? "—"}</span>
+            </div>
+            {status?.engineError && (
+              <div className="text-red-400 break-words">{status.engineError}</div>
             )}
           </div>
 
           <div className="mt-2 p-3 bg-muted/20 border border-border rounded text-xs font-mono text-muted-foreground space-y-1.5">
-            <div className="text-foreground uppercase tracking-wider text-[10px] mb-2">Connect ArduPilot/PX4 SITL</div>
-            <div>1. Start SITL: <span className="text-amber-400">sim_vehicle.py -v ArduCopter</span></div>
-            <div>2. Set GCS output: <span className="text-amber-400">--out=udp:0.0.0.0:{status?.mavlinkPort ?? 14550}</span></div>
-            <div>3. SITL telemetry overrides simulation automatically</div>
-            <div>4. Disconnect SITL → simulation resumes</div>
+            <div className="text-foreground uppercase tracking-wider text-[10px] mb-2">The Python engine flies the drone</div>
+            <div>1. Run it: <span className="text-amber-400">cd artifacts/vision-engine &amp;&amp; ./start.sh</span></div>
+            <div>2. Pick the drone in config.yaml: <span className="text-amber-400">drone.type: sim | mavlink</span></div>
+            <div>3. SITL: <span className="text-amber-400">connection: tcp:127.0.0.1:5760</span></div>
+            <div>4. The demo simulator here is UI-only and stops when the engine is up</div>
           </div>
         </div>
       </div>
@@ -361,7 +362,7 @@ export default function SimulationPage() {
           <br />
           Message types: <span className="text-green-400">telemetry</span> (10 Hz) ·{" "}
           <span className="text-red-400">detection</span> · <span className="text-blue-400">command_ack</span> ·{" "}
-          <span className="text-amber-400">sitl_connected</span> · <span className="text-amber-400">sitl_disconnected</span> ·{" "}
+          <span className="text-amber-400">engine_status</span> · <span className="text-amber-400">drone_connected</span> · <span className="text-amber-400">drone_lost</span> ·{" "}
           <span className="text-amber-400">waypoint_reached</span> · <span className="text-red-400">low_battery</span>
           <br />
           Connect with the Live Map page or any WebSocket client (e.g. <span className="text-amber-400">wscat -c ws://[host]/api/ws</span>)

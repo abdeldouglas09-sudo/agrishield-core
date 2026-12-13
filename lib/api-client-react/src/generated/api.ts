@@ -31,6 +31,7 @@ import type {
   Dispatch,
   DroneCommand,
   DroneCommandInput,
+  DroneLink,
   DroneStatus,
   HealthStatus,
   ListDetectionsParams,
@@ -509,6 +510,83 @@ export function useGetDroneStatus<TData = Awaited<ReturnType<typeof getDroneStat
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
   const queryOptions = getGetDroneStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getGetDroneLinkUrl = () => {
+
+
+
+
+  return `/api/drone/link`
+}
+
+/**
+ * @summary Flight engine and drone link state (mode, pilot override, link health, mission, failsafe)
+ */
+export const getDroneLink = async ( options?: RequestInit): Promise<DroneLink> => {
+
+  return customFetch<DroneLink>(getGetDroneLinkUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetDroneLinkQueryKey = () => {
+    return [
+    `/api/drone/link`
+    ] as const;
+    }
+
+
+export const getGetDroneLinkQueryOptions = <TData = Awaited<ReturnType<typeof getDroneLink>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDroneLink>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetDroneLinkQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getDroneLink>>> = ({ signal }) => getDroneLink({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getDroneLink>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetDroneLinkQueryResult = NonNullable<Awaited<ReturnType<typeof getDroneLink>>>
+export type GetDroneLinkQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Flight engine and drone link state (mode, pilot override, link health, mission, failsafe)
+ */
+
+export function useGetDroneLink<TData = Awaited<ReturnType<typeof getDroneLink>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDroneLink>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetDroneLinkQueryOptions(options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 
@@ -1410,7 +1488,7 @@ export const getGetSimStatusUrl = () => {
 }
 
 /**
- * @summary Get simulation and SITL bridge status
+ * @summary Get demo simulator and flight engine status
  */
 export const getSimStatus = async ( options?: RequestInit): Promise<SimStatus> => {
 
@@ -1457,7 +1535,7 @@ export type GetSimStatusQueryError = ErrorType<unknown>
 
 
 /**
- * @summary Get simulation and SITL bridge status
+ * @summary Get demo simulator and flight engine status
  */
 
 export function useGetSimStatus<TData = Awaited<ReturnType<typeof getSimStatus>>, TError = ErrorType<unknown>>(

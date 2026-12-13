@@ -202,19 +202,92 @@ export interface DroneStatus {
   lastUpdated: string;
 }
 
+/**
+ * @nullable
+ */
+export type DroneLinkLink = { [key: string]: unknown } | null;
+
+/**
+ * @nullable
+ */
+export type DroneLinkMission = { [key: string]: unknown } | null;
+
+/**
+ * @nullable
+ */
+export type DroneLinkFailsafe = { [key: string]: unknown } | null;
+
+export interface DroneLink {
+  engineReachable: boolean;
+  engineUrl: string;
+  /** @nullable */
+  engineError?: string | null;
+  /** @nullable */
+  droneType?: string | null;
+  connected: boolean;
+  /** @nullable */
+  armed?: boolean | null;
+  /** @nullable */
+  mode?: string | null;
+  /**
+     * agrishield = we set this mode; external = RC switch, another GCS or an autopilot failsafe
+     * @nullable
+     */
+  modeSource?: string | null;
+  /**
+     * The pilot has taken over (pilot flight mode not set by AgriShield)
+     * @nullable
+     */
+  rcOverride?: boolean | null;
+  /** @nullable */
+  landed?: boolean | null;
+  /** @nullable */
+  sysid?: number | null;
+  /** @nullable */
+  heartbeatAgeS?: number | null;
+  /** @nullable */
+  gpsFix?: number | null;
+  /** @nullable */
+  gpsSats?: number | null;
+  /** @nullable */
+  batteryPct?: number | null;
+  /** @nullable */
+  voltageV?: number | null;
+  /** @nullable */
+  batteryTempC?: number | null;
+  /** @nullable */
+  windSpeedMs?: number | null;
+  /** @nullable */
+  windDirDeg?: number | null;
+  /** @nullable */
+  lastMessage?: string | null;
+  /** @nullable */
+  link?: DroneLinkLink;
+  /** @nullable */
+  mission?: DroneLinkMission;
+  /** @nullable */
+  failsafe?: DroneLinkFailsafe;
+}
+
+/**
+ * Forwarded to the Python flight engine. return_home and hover are legacy aliases of rtl and hold. force_disarm stops the motors even in the air.
+ */
 export type DroneCommandInputCommand = typeof DroneCommandInputCommand[keyof typeof DroneCommandInputCommand];
 
 
 export const DroneCommandInputCommand = {
-  start_tracking: 'start_tracking',
-  stop_tracking: 'stop_tracking',
-  hover: 'hover',
+  rtl: 'rtl',
+  land: 'land',
+  hold: 'hold',
+  abort: 'abort',
+  disarm: 'disarm',
+  force_disarm: 'force_disarm',
   return_home: 'return_home',
-  set_altitude: 'set_altitude',
-  move_to: 'move_to',
+  hover: 'hover',
 } as const;
 
 export interface DroneCommandInput {
+  /** Forwarded to the Python flight engine. return_home and hover are legacy aliases of rtl and hold. force_disarm stops the motors even in the air. */
   command: DroneCommandInputCommand;
   /** JSON string of command parameters */
   parameters?: string;
@@ -279,13 +352,16 @@ export interface ApiError {
   error: string;
 }
 
+/**
+ * engine = Python flight engine reachable (it owns the drone); simulation = UI demo simulator only
+ */
 export type SimStatusMode = typeof SimStatusMode[keyof typeof SimStatusMode];
 
 
 export const SimStatusMode = {
   simulation: 'simulation',
-  sitl: 'sitl',
-  real: 'real',
+  engine: 'engine',
+  offline: 'offline',
 } as const;
 
 export type SimStatusFlightPattern = typeof SimStatusFlightPattern[keyof typeof SimStatusFlightPattern];
@@ -298,17 +374,30 @@ export const SimStatusFlightPattern = {
   hover: 'hover',
 } as const;
 
+/**
+ * @nullable
+ */
+export type SimStatusEngineDroneType = typeof SimStatusEngineDroneType[keyof typeof SimStatusEngineDroneType] | null;
+
+
+export const SimStatusEngineDroneType = {
+  sim: 'sim',
+  mavlink: 'mavlink',
+  off: 'off',
+} as const;
+
 export interface SimStatus {
   running: boolean;
+  /** engine = Python flight engine reachable (it owns the drone); simulation = UI demo simulator only */
   mode: SimStatusMode;
   flightPattern: SimStatusFlightPattern;
-  sitlConnected: boolean;
+  engineReachable: boolean;
+  engineUrl: string;
   /** @nullable */
-  sitlHost?: string | null;
+  engineDroneType?: SimStatusEngineDroneType;
+  engineDroneConnected: boolean;
   /** @nullable */
-  sitlPort?: number | null;
-  mavlinkListening: boolean;
-  mavlinkPort: number;
+  engineError?: string | null;
   detectionLoopEnabled: boolean;
   detectionIntervalSeconds: number;
   tickRateHz: number;

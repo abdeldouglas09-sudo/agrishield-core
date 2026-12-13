@@ -46,7 +46,9 @@ router.get("/waypoints", (_req, res) => {
 
 router.put("/waypoints", (req, res) => {
   const body = SetSimWaypointsBody.parse(req.body);
-  simController.simulator.setWaypoints(body.waypoints);
+  simController.simulator.setWaypoints(
+    body.waypoints.map((w) => ({ lat: w.lat, lng: w.lng, altitudeM: w.altitudeM ?? undefined, label: w.label ?? undefined })),
+  );
   res.json({ waypoints: simController.simulator.waypoints });
 });
 

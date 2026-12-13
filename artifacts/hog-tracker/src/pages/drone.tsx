@@ -1,10 +1,10 @@
-import { useGetDroneStatus, useSendDroneCommand, useListDroneCommands, getListDroneCommandsQueryKey, getGetDroneStatusQueryKey } from "@workspace/api-client-react";
+import { useGetDroneStatus, useGetDroneLink, useSendDroneCommand, useListDroneCommands, getListDroneCommandsQueryKey, getGetDroneStatusQueryKey, getGetDroneLinkQueryKey } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { RadioTower, Play, Square, Crosshair, Home, ArrowUpCircle, Navigation } from "lucide-react";
+import { RadioTower, Crosshair, Home, ArrowDownCircle, OctagonX, PowerOff } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 export default function Drone() {
@@ -16,21 +16,33 @@ export default function Drone() {
     query: { queryKey: getListDroneCommandsQueryKey(), refetchInterval: 2000 }
   });
 
+  const { data: link } = useGetDroneLink({
+    query: { queryKey: getGetDroneLinkQueryKey(), refetchInterval: 1000 }
+  });
+
   const sendCommand = useSendDroneCommand();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  const handleCommand = (command: any, params?: any) => {
+  const handleCommand = (command: "hold" | "rtl" | "land" | "abort" | "disarm") => {
     sendCommand.mutate(
-      { data: { command, parameters: params ? JSON.stringify(params) : undefined } },
+      { data: { command } },
       {
         onSuccess: () => {
           queryClient.invalidateQueries({ queryKey: getListDroneCommandsQueryKey() });
-          toast({ title: "Command Transmitted", description: `Directive ${command.toUpperCase()} sent.` });
-        }
+          toast({ title: "Command accepted", description: `${command.toUpperCase()} accepted by the drone.` });
+        },
+        onError: (err: unknown) => {
+          queryClient.invalidateQueries({ queryKey: getListDroneCommandsQueryKey() });
+          const detail = (err as { data?: { error?: string } })?.data?.error ?? (err instanceof Error ? err.message : "Unknown error");
+          toast({ title: `${command.toUpperCase()} failed`, description: `${detail} Use the RC transmitter if the drone is in danger.`, variant: "destructive" });
+        },
       }
     );
   };
+
+  const linkReady = Boolean(link?.engineReachable && link?.connected);
+  const busy = sendCommand.isPending || !linkReady;
 
   return (
     <div className="space-y-6">
@@ -48,65 +60,61 @@ export default function Drone() {
               </CardTitle>
             </CardHeader>
             <CardContent className="p-6">
+              {!linkReady && (
+                <div className="mb-4 p-3 border border-destructive/50 bg-destructive/10 font-mono text-xs text-destructive">
+                  {link?.engineReachable ? "Flight engine is up but has no drone heartbeat." : "Flight engine (Python) not reachable."} Commands are disabled.
+                </div>
+              )}
+              {link?.rcOverride && (
+                <div className="mb-4 p-3 border border-secondary/50 bg-secondary/10 font-mono text-xs text-secondary">
+                  PILOT HAS CONTROL ({link.mode}). AgriShield will not send the drone until the pilot hands back.
+                </div>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                <Button 
-                  variant="outline" 
-                  className="h-24 flex flex-col gap-2 rounded-none border-primary/30 hover:border-primary hover:bg-primary/10"
-                  onClick={() => handleCommand('start_tracking')}
-                  disabled={sendCommand.isPending || drone?.isTracking}
-                >
-                  <Play className="w-6 h-6 text-primary" />
-                  <span className="font-mono text-xs">START PATROL</span>
-                </Button>
-                
-                <Button 
-                  variant="outline" 
-                  className="h-24 flex flex-col gap-2 rounded-none border-destructive/30 hover:border-destructive hover:bg-destructive/10"
-                  onClick={() => handleCommand('stop_tracking')}
-                  disabled={sendCommand.isPending || !drone?.isTracking}
-                >
-                  <Square className="w-6 h-6 text-destructive" />
-                  <span className="font-mono text-xs">HALT PATROL</span>
-                </Button>
-
-                <Button 
-                  variant="outline" 
+                <Button
+                  variant="outline"
                   className="h-24 flex flex-col gap-2 rounded-none border-secondary/30 hover:border-secondary hover:bg-secondary/10"
-                  onClick={() => handleCommand('hover')}
-                  disabled={sendCommand.isPending}
+                  onClick={() => handleCommand('hold')}
+                  disabled={busy}
                 >
                   <Crosshair className="w-6 h-6 text-secondary" />
-                  <span className="font-mono text-xs">HOLD POSITION</span>
+                  <span className="font-mono text-xs">HOLD (BRAKE)</span>
                 </Button>
-
-                <Button 
-                  variant="outline" 
+                <Button
+                  variant="outline"
                   className="h-24 flex flex-col gap-2 rounded-none border-primary/30 hover:border-primary hover:bg-primary/10"
-                  onClick={() => handleCommand('return_home')}
-                  disabled={sendCommand.isPending}
+                  onClick={() => handleCommand('rtl')}
+                  disabled={busy}
                 >
                   <Home className="w-6 h-6 text-primary" />
-                  <span className="font-mono text-xs">RETURN TO BASE</span>
+                  <span className="font-mono text-xs">RETURN TO LAUNCH</span>
                 </Button>
-
-                <Button 
-                  variant="outline" 
+                <Button
+                  variant="outline"
                   className="h-24 flex flex-col gap-2 rounded-none border-primary/30 hover:border-primary hover:bg-primary/10"
-                  onClick={() => handleCommand('set_altitude', { altitude: 100 })}
-                  disabled={sendCommand.isPending}
+                  onClick={() => handleCommand('land')}
+                  disabled={busy}
                 >
-                  <ArrowUpCircle className="w-6 h-6 text-primary" />
-                  <span className="font-mono text-xs">SET ALT 100M</span>
+                  <ArrowDownCircle className="w-6 h-6 text-primary" />
+                  <span className="font-mono text-xs">LAND HERE</span>
                 </Button>
-
-                <Button 
-                  variant="outline" 
-                  className="h-24 flex flex-col gap-2 rounded-none border-primary/30 hover:border-primary hover:bg-primary/10"
-                  onClick={() => handleCommand('move_to', { lat: 30.2, lng: -97.7 })}
-                  disabled={sendCommand.isPending}
+                <Button
+                  variant="outline"
+                  className="h-24 flex flex-col gap-2 rounded-none border-destructive/30 hover:border-destructive hover:bg-destructive/10"
+                  onClick={() => handleCommand('abort')}
+                  disabled={busy}
                 >
-                  <Navigation className="w-6 h-6 text-primary" />
-                  <span className="font-mono text-xs">WAYPOINT ALPHA</span>
+                  <OctagonX className="w-6 h-6 text-destructive" />
+                  <span className="font-mono text-xs">ABORT MISSION</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-24 flex flex-col gap-2 rounded-none border-destructive/30 hover:border-destructive hover:bg-destructive/10"
+                  onClick={() => handleCommand('disarm')}
+                  disabled={busy}
+                >
+                  <PowerOff className="w-6 h-6 text-destructive" />
+                  <span className="font-mono text-xs">DISARM (ON GROUND)</span>
                 </Button>
               </div>
             </CardContent>
@@ -159,6 +167,18 @@ export default function Drone() {
                     </div>
                   </div>
                   
+                  <div className="bg-black/40 p-3 border border-border/50 space-y-1 text-xs">
+                    <div className="text-[10px] text-muted-foreground uppercase mb-1">Flight Link</div>
+                    <div className="flex justify-between"><span className="text-muted-foreground">Mode</span><span className="text-foreground">{link?.mode ?? "—"}{link?.modeSource ? ` (${link.modeSource})` : ""}</span></div>
+                    <div className="flex justify-between"><span className="text-muted-foreground">Armed</span><span className="text-foreground">{link?.armed == null ? "—" : link.armed ? "YES" : "NO"}</span></div>
+                    <div className="flex justify-between"><span className="text-muted-foreground">Heartbeat</span><span className="text-foreground">{link?.heartbeatAgeS != null ? `${link.heartbeatAgeS.toFixed(1)} s ago` : "—"}</span></div>
+                    <div className="flex justify-between"><span className="text-muted-foreground">Packet loss</span><span className="text-foreground">{typeof link?.link?.["loss_pct"] === "number" ? `${link.link["loss_pct"]}%` : "—"}</span></div>
+                    <div className="flex justify-between"><span className="text-muted-foreground">GPS</span><span className="text-foreground">{link?.gpsFix != null ? `fix ${link.gpsFix} · ${link.gpsSats ?? 0} sats` : "—"}</span></div>
+                    <div className="flex justify-between"><span className="text-muted-foreground">Battery temp</span><span className="text-foreground">{link?.batteryTempC != null ? `${link.batteryTempC.toFixed(1)} °C` : "—"}</span></div>
+                    <div className="flex justify-between"><span className="text-muted-foreground">Wind</span><span className="text-foreground">{link?.windSpeedMs != null ? `${link.windSpeedMs.toFixed(1)} m/s from ${link.windDirDeg?.toFixed(0)}°` : "—"}</span></div>
+                    {link?.lastMessage && <div className="text-amber-400 break-words pt-1">{link.lastMessage}</div>}
+                  </div>
+
                   <div className="bg-black/40 p-3 border border-border/50">
                     <div className="text-[10px] text-muted-foreground uppercase mb-1">Tracking Mode</div>
                     <div className="text-secondary font-bold text-lg uppercase">{drone?.trackingMode}</div>
@@ -167,7 +187,7 @@ export default function Drone() {
                   <div className="grid grid-cols-2 gap-4">
                     <div className="bg-black/40 p-3 border border-border/50">
                       <div className="text-[10px] text-muted-foreground uppercase mb-1">Battery</div>
-                      <div className="text-foreground text-lg">{drone?.batteryLevel}%</div>
+                      <div className="text-foreground text-lg">{drone?.batteryLevel != null ? `${drone.batteryLevel.toFixed(0)}%` : "—"}</div>
                     </div>
                     <div className="bg-black/40 p-3 border border-border/50">
                       <div className="text-[10px] text-muted-foreground uppercase mb-1">Altitude</div>

@@ -79,6 +79,9 @@ drone:
   #   ArduPilot SITL:        connection: tcp:127.0.0.1:5760
   connection: udpin:0.0.0.0:14550
   baud: 57600
+  # target_sysid: 1             # only this drone (SYSID_THISMAV); needed when drones share a radio
+  # signing_key: ${MAVLINK_SIGNING_KEY}   # MAVLink 2 signing (64 hex chars or a passphrase)
+  # require_signing: false      # true = drop unsigned packets once the drone signs too
   takeoff_alt_m: 25
   cruise_speed_ms: 8
   loiter_s: 60                  # seconds to stay over the target before coming home

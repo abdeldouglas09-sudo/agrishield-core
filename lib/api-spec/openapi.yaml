@@ -129,6 +129,19 @@ paths:
               schema:
                 $ref: "#/components/schemas/DroneStatus"
 
+  /drone/link:
+    get:
+      operationId: getDroneLink
+      tags: [drone]
+      summary: Flight engine and drone link state (mode, pilot override, link health, mission, failsafe)
+      responses:
+        "200":
+          description: Drone link state as reported by the Python flight engine
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DroneLink"
+
   /drone/commands:
     post:
       operationId: sendDroneCommand
@@ -345,7 +358,7 @@ paths:
     get:
       operationId: getSimStatus
       tags: [simulation]
-      summary: Get simulation and SITL bridge status
+      summary: Get demo simulator and flight engine status
       responses:
         "200":
           description: Simulation status
@@ -801,12 +814,74 @@ components:
         - trackingMode
         - lastUpdated
 
+    DroneLink:
+      type: object
+      properties:
+        engineReachable:
+          type: boolean
+        engineUrl:
+          type: string
+        engineError:
+          type: ["string", "null"]
+        droneType:
+          type: ["string", "null"]
+        connected:
+          type: boolean
+        armed:
+          type: ["boolean", "null"]
+        mode:
+          type: ["string", "null"]
+        modeSource:
+          type: ["string", "null"]
+          description: agrishield = we set this mode; external = RC switch, another GCS or an autopilot failsafe
+        rcOverride:
+          type: ["boolean", "null"]
+          description: The pilot has taken over (pilot flight mode not set by AgriShield)
+        landed:
+          type: ["boolean", "null"]
+        sysid:
+          type: ["integer", "null"]
+        heartbeatAgeS:
+          type: ["number", "null"]
+        gpsFix:
+          type: ["integer", "null"]
+        gpsSats:
+          type: ["integer", "null"]
+        batteryPct:
+          type: ["number", "null"]
+        voltageV:
+          type: ["number", "null"]
+        batteryTempC:
+          type: ["number", "null"]
+        windSpeedMs:
+          type: ["number", "null"]
+        windDirDeg:
+          type: ["number", "null"]
+        lastMessage:
+          type: ["string", "null"]
+        link:
+          type: ["object", "null"]
+          additionalProperties: true
+        mission:
+          type: ["object", "null"]
+          additionalProperties: true
+        failsafe:
+          type: ["object", "null"]
+          additionalProperties: true
+      required:
+        - engineReachable
+        - engineUrl
+        - connected
+
     DroneCommandInput:
       type: object
       properties:
         command:
           type: string
-          enum: [start_tracking, stop_tracking, hover, return_home, set_altitude, move_to]
+          enum: [rtl, land, hold, abort, disarm, force_disarm, return_home, hover]
+          description: >-
+            Forwarded to the Python flight engine. return_home and hover are legacy
+            aliases of rtl and hold. force_disarm stops the motors even in the air.
         parameters:
           type: string
           description: JSON string of command parameters
@@ -894,20 +969,22 @@ components:
           type: boolean
         mode:
           type: string
-          enum: [simulation, sitl, real]
+          enum: [simulation, engine, offline]
+          description: engine = Python flight engine reachable (it owns the drone); simulation = UI demo simulator only
         flightPattern:
           type: string
           enum: [patrol, circle, grid, hover]
-        sitlConnected:
+        engineReachable:
           type: boolean
-        sitlHost:
+        engineUrl:
+          type: string
+        engineDroneType:
           type: ["string", "null"]
-        sitlPort:
-          type: ["integer", "null"]
-        mavlinkListening:
+          enum: [sim, mavlink, "off", null]
+        engineDroneConnected:
           type: boolean
-        mavlinkPort:
-          type: integer
+        engineError:
+          type: ["string", "null"]
         detectionLoopEnabled:
           type: boolean
         detectionIntervalSeconds:
@@ -922,9 +999,9 @@ components:
         - running
         - mode
         - flightPattern
-        - sitlConnected
-        - mavlinkListening
-        - mavlinkPort
+        - engineReachable
+        - engineUrl
+        - engineDroneConnected
         - detectionLoopEnabled
         - detectionIntervalSeconds
         - tickRateHz

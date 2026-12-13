@@ -6,11 +6,14 @@
  * OpenAPI spec version: 0.1.0
  */
 
+/**
+ * engine = Python flight engine reachable (it owns the drone); simulation = UI demo simulator only
+ */
 export type SimStatusMode = typeof SimStatusMode[keyof typeof SimStatusMode];
 
 
 export const SimStatusMode = {
   simulation: 'simulation',
-  sitl: 'sitl',
-  real: 'real',
+  engine: 'engine',
+  offline: 'offline',
 } as const;

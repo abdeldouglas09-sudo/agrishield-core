@@ -6,14 +6,19 @@
  * OpenAPI spec version: 0.1.0
  */
 
+/**
+ * Forwarded to the Python flight engine. return_home and hover are legacy aliases of rtl and hold. force_disarm stops the motors even in the air.
+ */
 export type DroneCommandInputCommand = typeof DroneCommandInputCommand[keyof typeof DroneCommandInputCommand];
 
 
 export const DroneCommandInputCommand = {
-  start_tracking: 'start_tracking',
-  stop_tracking: 'stop_tracking',
-  hover: 'hover',
+  rtl: 'rtl',
+  land: 'land',
+  hold: 'hold',
+  abort: 'abort',
+  disarm: 'disarm',
+  force_disarm: 'force_disarm',
   return_home: 'return_home',
-  set_altitude: 'set_altitude',
-  move_to: 'move_to',
+  hover: 'hover',
 } as const;

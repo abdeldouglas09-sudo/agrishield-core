@@ -123,10 +123,40 @@ export const GetDroneStatusResponse = zod.object({
 
 
 /**
+ * @summary Flight engine and drone link state (mode, pilot override, link health, mission, failsafe)
+ */
+export const GetDroneLinkResponse = zod.object({
+  "engineReachable": zod.boolean(),
+  "engineUrl": zod.string(),
+  "engineError": zod.string().nullish(),
+  "droneType": zod.string().nullish(),
+  "connected": zod.boolean(),
+  "armed": zod.boolean().nullish(),
+  "mode": zod.string().nullish(),
+  "modeSource": zod.string().nullish().describe('agrishield = we set this mode; external = RC switch, another GCS or an autopilot failsafe'),
+  "rcOverride": zod.boolean().nullish().describe('The pilot has taken over (pilot flight mode not set by AgriShield)'),
+  "landed": zod.boolean().nullish(),
+  "sysid": zod.number().nullish(),
+  "heartbeatAgeS": zod.number().nullish(),
+  "gpsFix": zod.number().nullish(),
+  "gpsSats": zod.number().nullish(),
+  "batteryPct": zod.number().nullish(),
+  "voltageV": zod.number().nullish(),
+  "batteryTempC": zod.number().nullish(),
+  "windSpeedMs": zod.number().nullish(),
+  "windDirDeg": zod.number().nullish(),
+  "lastMessage": zod.string().nullish(),
+  "link": zod.record(zod.string(), zod.unknown()).nullish(),
+  "mission": zod.record(zod.string(), zod.unknown()).nullish(),
+  "failsafe": zod.record(zod.string(), zod.unknown()).nullish()
+})
+
+
+/**
  * @summary Send a command to the drone
  */
 export const SendDroneCommandBody = zod.object({
-  "command": zod.enum(['start_tracking', 'stop_tracking', 'hover', 'return_home', 'set_altitude', 'move_to']),
+  "command": zod.enum(['rtl', 'land', 'hold', 'abort', 'disarm', 'force_disarm', 'return_home', 'hover']).describe('Forwarded to the Python flight engine. return_home and hover are legacy aliases of rtl and hold. force_disarm stops the motors even in the air.'),
   "parameters": zod.string().optional().describe('JSON string of command parameters')
 })
 
@@ -359,17 +389,17 @@ export const ListCameraDetectionsResponse = zod.array(ListCameraDetectionsRespon
 
 
 /**
- * @summary Get simulation and SITL bridge status
+ * @summary Get demo simulator and flight engine status
  */
 export const GetSimStatusResponse = zod.object({
   "running": zod.boolean(),
-  "mode": zod.enum(['simulation', 'sitl', 'real']),
+  "mode": zod.enum(['simulation', 'engine', 'offline']).describe('engine = Python flight engine reachable (it owns the drone); simulation = UI demo simulator only'),
   "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']),
-  "sitlConnected": zod.boolean(),
-  "sitlHost": zod.string().nullish(),
-  "sitlPort": zod.number().nullish(),
-  "mavlinkListening": zod.boolean(),
-  "mavlinkPort": zod.number(),
+  "engineReachable": zod.boolean(),
+  "engineUrl": zod.string(),
+  "engineDroneType": zod.union([zod.literal('sim'),zod.literal('mavlink'),zod.literal('off'),zod.literal(null)]).nullish(),
+  "engineDroneConnected": zod.boolean(),
+  "engineError": zod.string().nullish(),
   "detectionLoopEnabled": zod.boolean(),
   "detectionIntervalSeconds": zod.number(),
   "tickRateHz": zod.number(),
@@ -383,13 +413,13 @@ export const GetSimStatusResponse = zod.object({
  */
 export const StartSimResponse = zod.object({
   "running": zod.boolean(),
-  "mode": zod.enum(['simulation', 'sitl', 'real']),
+  "mode": zod.enum(['simulation', 'engine', 'offline']).describe('engine = Python flight engine reachable (it owns the drone); simulation = UI demo simulator only'),
   "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']),
-  "sitlConnected": zod.boolean(),
-  "sitlHost": zod.string().nullish(),
-  "sitlPort": zod.number().nullish(),
-  "mavlinkListening": zod.boolean(),
-  "mavlinkPort": zod.number(),
+  "engineReachable": zod.boolean(),
+  "engineUrl": zod.string(),
+  "engineDroneType": zod.union([zod.literal('sim'),zod.literal('mavlink'),zod.literal('off'),zod.literal(null)]).nullish(),
+  "engineDroneConnected": zod.boolean(),
+  "engineError": zod.string().nullish(),
   "detectionLoopEnabled": zod.boolean(),
   "detectionIntervalSeconds": zod.number(),
   "tickRateHz": zod.number(),
@@ -403,13 +433,13 @@ export const StartSimResponse = zod.object({
  */
 export const StopSimResponse = zod.object({
   "running": zod.boolean(),
-  "mode": zod.enum(['simulation', 'sitl', 'real']),
+  "mode": zod.enum(['simulation', 'engine', 'offline']).describe('engine = Python flight engine reachable (it owns the drone); simulation = UI demo simulator only'),
   "flightPattern": zod.enum(['patrol', 'circle', 'grid', 'hover']),
-  "sitlConnected": zod.boolean(),
-  "sitlHost": zod.string().nullish(),
-  "sitlPort": zod.number().nullish(),
-  "mavlinkListening": zod.boolean(),
-  "mavlinkPort": zod.number(),
+  "engineReachable": zod.boolean(),
+  "engineUrl": zod.string(),
+  "engineDroneType": zod.union([zod.literal('sim'),zod.literal('mavlink'),zod.literal('off'),zod.literal(null)]).nullish(),
+  "engineDroneConnected": zod.boolean(),
+  "engineError": zod.string().nullish(),
   "detectionLoopEnabled": zod.boolean(),
   "detectionIntervalSeconds": zod.number(),
   "tickRateHz": zod.number(),
