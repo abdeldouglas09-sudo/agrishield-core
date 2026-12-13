@@ -3,10 +3,13 @@
     preflight -> launching -> transit -> on_station -> returning -> completed
                        any step can end in: failed / cancelled (operator recall)
 
-Every step is guarded: low battery, mission time limit, operator recall and
-link loss send the drone home (RTL). If the pilot switches the drone out of
-GUIDED mode, the mission stops commanding it immediately: the pilot always
-wins.
+Every step is guarded by the shared rules in failsafe.py: low battery
+(distance-aware), critical battery (LAND), geofence (distance, altitude, farm
+boundary), mission time limit, operator recall and link loss send the drone
+home. If the pilot switches the drone out of GUIDED mode, the mission stops
+commanding it immediately: the pilot always wins. If the autopilot switches to
+RTL/LAND by itself (onboard failsafe or the pilot's RTL switch), the mission
+lets it finish and only follows it down.
 """
 
 from __future__ import annotations
@@ -19,16 +22,16 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
+from . import failsafe
 from .config import DroneConfig, SafetyConfig
+from .failsafe import PILOT_MODES, RECOVERY_MODES  # noqa: F401  (re-exported for the fleet runner)
 from .geo import haversine_m
 from .vehicle import Vehicle
 
 log = logging.getLogger(__name__)
 
-PILOT_MODES = {"STABILIZE", "ACRO", "ALT_HOLD", "LOITER", "POSHOLD", "SPORT", "DRIFT", "MANUAL"}
 GO_HOME_MODE = "RTL"
 GOTO_RESEND_S = 2.0
-LINK_LOSS_S = 10.0
 
 
 @dataclass
@@ -59,11 +62,14 @@ class Mission:
 
 
 class _Abort(Exception):
-    def __init__(self, state: str, reason: str, go_home: bool):
+    """End the mission. go_home: bring the drone down with `mode` (RTL or LAND)."""
+
+    def __init__(self, state: str, reason: str, go_home: bool, mode: str = GO_HOME_MODE):
         super().__init__(reason)
         self.state = state
         self.reason = reason
         self.go_home = go_home
+        self.mode = mode
 
 
 class MissionRunner:
@@ -87,6 +93,7 @@ class MissionRunner:
         self._stop = threading.Event()
         self._last_launch = 0.0
         self.history: deque[Mission] = deque(maxlen=50)
+        self.drain = failsafe.DrainEstimator(safety.fallback_drain_pct_per_min, time_scale)
 
     # ── Public ────────────────────────────────────────────────────────────────
 
@@ -137,6 +144,8 @@ class MissionRunner:
                 return
             if haversine_m(m.target.lat, m.target.lon, lat, lon) < 3.0:
                 return
+            if failsafe.target_violation(lat, lon, self.cfg.takeoff_alt_m, self._home_or_none(), self.safety):
+                return  # never follow the object out of the geofence
             m.target.lat, m.target.lon = lat, lon
             m.target_updates += 1
 
@@ -156,6 +165,10 @@ class MissionRunner:
         }
 
     # ── Checks ────────────────────────────────────────────────────────────────
+
+    def _home_or_none(self) -> tuple[float, float] | None:
+        hlat, hlon = self._home()
+        return None if hlat is None else (hlat, hlon)
 
     def _home(self) -> tuple[float | None, float | None]:
         if self.safety.home_lat is not None and self.safety.home_lon is not None:
@@ -178,14 +191,24 @@ class MissionRunner:
         hlat, hlon = self._home()
         if hlat is None:
             return False, "نقطة الإقلاع (Home) غير معروفة"
-        dist = haversine_m(hlat, hlon, target.lat, target.lon)
-        if dist > self.safety.max_distance_m:
-            return False, f"الهدف على بعد {dist:.0f} م من نقطة الإقلاع، والحد المسموح {self.safety.max_distance_m:.0f} م"
+        fence = failsafe.target_violation(target.lat, target.lon, self.cfg.takeoff_alt_m, (hlat, hlon), self.safety)
+        if fence:
+            return False, fence
         if t.battery_pct is not None and t.battery_pct < self.safety.min_battery_pct:
             return False, f"البطارية {t.battery_pct:.0f}% أقل من الحد الأدنى {self.safety.min_battery_pct:.0f}%"
+        if t.battery_pct is not None:
+            need = failsafe.trip_need_pct(
+                t, (hlat, hlon), (target.lat, target.lon), self.cfg.loiter_s, self.cfg.takeoff_alt_m,
+                self.safety, self.cfg.cruise_speed_ms, self.drain.rate(),
+            )
+            if t.battery_pct - need < self.safety.rtl_battery_pct:
+                return False, (f"البطارية {t.battery_pct:.0f}% لا تكفي: الرحلة تحتاج نحو {need:.0f}% "
+                               f"مع بقاء {self.safety.rtl_battery_pct:.0f}% للعودة")
         airborne = t.armed and t.rel_alt_m > 2.0
         if airborne and t.mode in PILOT_MODES:
             return False, f"الطيار يتحكم بالدرون يدوياً ({t.mode})"
+        if airborne and t.mode in RECOVERY_MODES:
+            return False, f"الدرون في وضع {t.mode}"
         if not airborne and not self.cfg.auto_takeoff:
             return False, "الدرون على الأرض والإقلاع التلقائي (auto_takeoff) معطّل"
         return True, ""
@@ -199,15 +222,23 @@ class MissionRunner:
         if not t.connected:
             if not hasattr(m, "_lost_since"):
                 m._lost_since = time.monotonic()  # type: ignore[attr-defined]
-            elif time.monotonic() - m._lost_since > LINK_LOSS_S:  # type: ignore[attr-defined]
-                raise _Abort("failed", "انقطع الاتصال مع الدرون (يتولى نظام الأمان في الطيار الآلي)", go_home=True)
+            elif (time.monotonic() - m._lost_since) * self.time_scale > self.safety.link_loss_s:  # type: ignore[attr-defined]
+                # Nothing can be sent over a dead link: the autopilot GCS failsafe (FS_GCS_ENABLE) takes over,
+                # and the failsafe monitor sends the drone home if it is still in GUIDED once the link returns.
+                raise _Abort("failed", "انقطع الاتصال مع الدرون (يتولى نظام الأمان في الطيار الآلي)", go_home=False)
             return
         if hasattr(m, "_lost_since"):
             del m._lost_since  # type: ignore[attr-defined]
         if expect_guided and t.mode != "GUIDED":
+            if t.mode in RECOVERY_MODES:
+                # Onboard failsafe or the pilot's RTL switch: let the autopilot finish, follow it down.
+                raise _Abort("failed", f"الطيار الآلي انتقل إلى {t.mode} (نظام أمان أو مفتاح الطيار)", go_home=True, mode=t.mode)
             raise _Abort("cancelled", f"الطيار غيّر الوضع إلى {t.mode}، أوقفت المهمة", go_home=False)
-        if t.battery_pct is not None and t.battery_pct < self.safety.rtl_battery_pct:
-            raise _Abort("failed", f"البطارية منخفضة ({t.battery_pct:.0f}%)، عودة إلى نقطة الإقلاع", go_home=True)
+        if t.armed:
+            self.drain.add(t.battery_pct)
+            d = failsafe.check(t, self._home_or_none(), self.safety, self.cfg.cruise_speed_ms, self.drain.rate())
+            if d is not None:
+                raise _Abort("failed", d.reason, go_home=True, mode="LAND" if d.action == "land" else GO_HOME_MODE)
         if m.launched_at and (time.time() - m.launched_at) * self.time_scale > self.safety.max_mission_s:
             raise _Abort("completed", "انتهى الوقت الأقصى للمهمة، عودة إلى نقطة الإقلاع", go_home=True)
 
@@ -283,7 +314,7 @@ class MissionRunner:
             self._go_home(m, "completed", "انتهى التحري")
         except _Abort as a:
             if a.go_home:
-                self._go_home(m, a.state, a.reason)
+                self._go_home(m, a.state, a.reason, a.mode)
             else:
                 m.ended_at = time.time()
                 self._set_state(m, a.state, a.reason)
@@ -295,19 +326,34 @@ class MissionRunner:
                 self.history.appendleft(m)
                 self._current = None
 
-    def _go_home(self, m: Mission, final_state: str, reason: str) -> None:
-        if not self.v.telemetry().armed:
+    def _go_home(self, m: Mission, final_state: str, reason: str, mode: str = GO_HOME_MODE) -> None:
+        t = self.v.telemetry()
+        if not t.armed:
             m.ended_at = time.time()
             self._set_state(m, final_state, reason)
             return
         self._set_state(m, "returning", reason)
-        if not self.v.set_mode(GO_HOME_MODE):
-            log.error("mission #%d: RTL refused by autopilot!", m.id)
+        if t.mode in PILOT_MODES:
             m.ended_at = time.time()
-            self._set_state(m, "failed", "الطيار الآلي رفض RTL، تحكم يدوياً فوراً")
+            self._set_state(m, final_state, reason + f" (الطيار يتحكم: {t.mode})")
+            return
+        # Never turn a LAND into an RTL, and don't re-command a recovery already under way.
+        if t.mode == "LAND" or (t.mode in RECOVERY_MODES and mode != "LAND"):
+            mode = t.mode
+        elif not self.v.set_mode(mode):
+            log.error("mission #%d: %s refused by autopilot!", m.id, mode)
+            m.ended_at = time.time()
+            self._set_state(m, "failed", f"الطيار الآلي رفض {mode}، تحكم يدوياً فوراً")
             return
         deadline = time.monotonic() + 900 / self.time_scale
         while self.v.telemetry().armed and time.monotonic() < deadline and not self._stop.is_set():
+            if self.v.telemetry().mode in PILOT_MODES:
+                break  # pilot took over on the way home: hands off
+            if mode != "LAND" and self.v.telemetry().battery_pct is not None \
+                    and self.v.telemetry().battery_pct <= self.safety.land_battery_pct \
+                    and self.v.telemetry().mode != "LAND":
+                mode = "LAND"  # too little left to make it home
+                self.v.set_mode("LAND")
             self._sleep(1.0)
         m.ended_at = time.time()
         self._set_state(m, final_state, reason + ("" if not self.v.telemetry().armed else " (ما زال في الجو)"))
