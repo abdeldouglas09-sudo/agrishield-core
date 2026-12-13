@@ -1,0 +1,41 @@
+# Multi-drone fleet settings (agrishield.fleet). Try it in the simulator:
+#   python -m agrishield.fleet.demo fleet.example.yaml
+# Values marked GUESS are placeholders until real flight logs exist.
+fleet:
+  # Farm boundary, in order around the farm: [lat, lon]
+  boundary:
+    - [31.4397, -100.4637]
+    - [31.4397, -100.4163]
+    - [31.4803, -100.4163]
+    - [31.4803, -100.4637]
+  # Crops / buildings the hogs must be pushed away from (optional)
+  protected_zones:
+    - - [31.4546, -100.4463]
+      - [31.4546, -100.4337]
+      - [31.4654, -100.4337]
+      - [31.4654, -100.4463]
+  home_lat: 31.46          # charging pad (defaults to the boundary centre)
+  home_lon: -100.44
+  max_drones: 4            # 1-4; drones beyond what coverage needs become relief spares
+  target_response_s: 180   # worst case, alert to drone over the spot
+  four_sector_layout: quadrants   # or "compass" for North/East/South/West wedges
+  handover_overlap_s: 30   # relief and outgoing drone both on station this long
+  wind_speed_ms: 0         # fallback when the autopilot reports no wind estimate
+  wind_from_deg: 0
+  link_loss_s: 10
+  spec:
+    cruise_speed_ms: 10    # GUESS
+    patrol_alt_m: 40       # GUESS, above tree canopy
+    endurance_min: 30      # GUESS, measure on your airframe
+    reserve_pct: 15
+    charge_pct_per_min: 2  # GUESS, charger or battery-swap rate
+    launch_min_pct: 90
+    max_launch_temp_c: 50
+    max_flight_temp_c: 60
+  herding:
+    standoff_m: 25         # GUESS
+    flank_angle_deg: 65
+    flank_standoff_m: 30
+    herd_alt_m: 18         # GUESS, no obstacle avoidance yet: check tree height
+    exit_margin_m: 60
+    max_herd_s: 600
