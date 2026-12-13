@@ -1,0 +1,9 @@
+# local settings (contain camera / bot passwords)
+config.yaml
+# runtime data: snapshots, event log, cached models
+data/
+*.pt
+*.ts
+.venv/
+__pycache__/
+.pytest_cache/

@@ -1,0 +1,370 @@
+"""Configuration loading for AgriShield.
+
+Everything the system needs lives in one YAML file (see config.example.yaml).
+Each section maps to a dataclass below; missing keys fall back to the defaults
+here, unknown keys are rejected so typos are caught at startup.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import yaml
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass
+class TapoConfig:
+    """Shortcut for TP-Link Tapo cameras (C500, C510W, C520WS, C200, ...).
+
+    In the Tapo app: Camera settings -> Advanced settings -> Camera account,
+    create a username/password. That account (not your TP-Link cloud login)
+    is what goes here.
+    """
+
+    ip: str
+    username: str
+    password: str
+    # stream1 = full resolution, stream2 = 640x360 (lighter on CPU / Raspberry Pi)
+    stream: str = "stream1"
+    port: int = 554
+
+    def rtsp_url(self) -> str:
+        user = quote(self.username, safe="")
+        pwd = quote(self.password, safe="")
+        return f"rtsp://{user}:{pwd}@{self.ip}:{self.port}/{self.stream}"
+
+
+@dataclass
+class CameraConfig:
+    name: str
+    # rtsp://..., http(s)://... (MJPEG or snapshot), a video file path, or a
+    # webcam index such as "0". Leave empty when using `tapo`.
+    source: str = ""
+    tapo: TapoConfig | None = None
+    enabled: bool = True
+
+    # Where the camera is and where it looks. Used to turn a box in the image
+    # into a GPS point for the drone. Without lat/lon the drone cannot be sent.
+    lat: float | None = None
+    lon: float | None = None
+    height_m: float = 3.0          # mounting height above the ground
+    heading_deg: float | None = None  # compass direction the image centre faces (0 = north)
+    tilt_deg: float = 15.0         # how far the camera points below the horizon
+    hfov_deg: float = 95.0         # horizontal field of view
+    vfov_deg: float = 55.0         # vertical field of view
+    max_range_m: float = 80.0      # cap on the distance estimate
+    # Set false if the camera can move on its own (Tapo "Smart Tracking",
+    # "Patrol", privacy mode, or someone panning it in the app). Ground
+    # projection needs a fixed view, so a moving camera sends the drone to the
+    # camera itself and the size check is skipped.
+    fixed_orientation: bool = True
+
+    @property
+    def aim_known(self) -> bool:
+        """True when a pixel can be projected to a GPS point on the ground."""
+        return self.lat is not None and self.heading_deg is not None and self.fixed_orientation
+
+    def resolved_source(self) -> str:
+        if self.tapo is not None:
+            return self.tapo.rtsp_url()
+        if not self.source:
+            raise ConfigError(f"camera '{self.name}': set either `source` or `tapo`")
+        return self.source
+
+
+@dataclass
+class WatchClass:
+    label: str                 # the class name the model uses (e.g. "person", "wild boar")
+    name: str = ""             # display name (any language) for the dashboard / alerts
+    dispatch: bool = False     # send the drone when this is detected
+    min_conf: float | None = None  # per-class override of detector.min_conf
+    # extra words that mean the same thing ("boar", "hog"); open-vocabulary models only
+    aliases: list[str] = field(default_factory=list)
+    # Detected but deliberately ignored: no alert, no drone, grey box on the
+    # dashboard. Use for livestock ("cattle", "horse", "goat") so the model has
+    # a better word than "wild boar" for them.
+    exclude: bool = False
+    # Real-world size check, using the camera aim to turn the box into metres.
+    # A "wild boar" box taller than max_height_m is treated as not a hog
+    # (cattle, horses and deer stand taller than hogs). Skipped when the camera
+    # aim is unknown or the object is beyond max_range_m.
+    min_height_m: float | None = None
+    max_height_m: float | None = None
+
+    @property
+    def display(self) -> str:
+        return self.name or self.label
+
+
+# Adult feral hogs stand about 0.5-0.9 m at the shoulder; with the head up the
+# box can reach ~1.1 m. Cattle, horses and white-tailed deer are 1.0-1.7 m.
+HOG_MAX_HEIGHT_M = 1.2
+HOG_MIN_HEIGHT_M = 0.2
+
+
+def _default_watch() -> list[WatchClass]:
+    # Livestock words (sheep, cow, goat) are left out of the default prompt on
+    # purpose: open-vocabulary models then tend to label wild boar as livestock.
+    # Cattle and horses are instead rejected by the size check on "wild boar".
+    # On a livestock farm, add them as `exclude: true` classes (see config.example.yaml).
+    return [
+        WatchClass("wild boar", "خنزير بري", dispatch=True, aliases=["boar", "feral pig", "hog"],
+                   min_height_m=HOG_MIN_HEIGHT_M, max_height_m=HOG_MAX_HEIGHT_M),
+        WatchClass("person", "شخص", dispatch=True),
+        WatchClass("car", "سيارة", dispatch=False, aliases=["truck", "pickup truck"]),
+        WatchClass("motorcycle", "دراجة نارية", dispatch=True),
+        WatchClass("dog", "كلب", dispatch=False),
+        WatchClass("fox", "ثعلب", dispatch=False),
+        WatchClass("jackal", "ابن آوى", dispatch=False),
+    ]
+
+
+@dataclass
+class DetectorConfig:
+    # YOLOE ("yoloe-11m-seg.pt") understands any word you list under `watch`
+    # (open vocabulary, no training needed). "yoloe-11s-seg.pt" is ~2x faster
+    # (Raspberry Pi / weak PC). A plain COCO model such as "yolo11n.pt" only
+    # knows the 80 COCO classes. A custom-trained .pt file also works.
+    model: str = "yoloe-11m-seg.pt"
+    device: str = "cpu"            # "cpu", "cuda", "cuda:0", "mps"
+    imgsz: int = 640
+    min_conf: float = 0.3
+    analysis_fps: float = 3.0      # frames analysed per second per camera
+    tracker: str = "bytetrack.yaml"
+
+
+@dataclass
+class ThreatConfig:
+    confirm_frames: int = 3        # a track must be seen this many times before it counts
+    track_timeout_s: float = 6.0   # forget a track not seen for this long
+    require_approach: bool = False  # only dispatch when the object is moving closer
+    approach_growth: float = 1.35  # box area growth that counts as "approaching"
+    approach_window_s: float = 4.0
+    # at most one sighting / approaching alert per camera and class in this period
+    alert_interval_s: float = 60.0
+
+
+@dataclass
+class DroneConfig:
+    # "sim"     : built-in simulated drone (no hardware; good for a first test)
+    # "mavlink" : real ArduPilot (ArduCopter) drone or SITL over MAVLink
+    # "off"     : detection and alerts only
+    type: str = "sim"
+    # pymavlink connection string, e.g.
+    #   "udpin:0.0.0.0:14550"   telemetry forwarded over UDP (SITL, MAVProxy, Mission Planner)
+    #   "tcp:127.0.0.1:5760"    SITL TCP
+    #   "/dev/ttyUSB0"          USB telemetry radio (Linux), "COM5" on Windows
+    connection: str = "udpin:0.0.0.0:14550"
+    baud: int = 57600
+    takeoff_alt_m: float = 25.0
+    cruise_speed_ms: float = 8.0
+    arrive_radius_m: float = 6.0
+    loiter_s: float = 60.0         # how long to stay over the target
+    follow_target: bool = True     # keep moving to new position estimates while on station
+    auto_takeoff: bool = True      # arm and take off from the ground when dispatched
+    # sim only: where the simulated drone starts (defaults to the first camera)
+    sim_home_lat: float | None = None
+    sim_home_lon: float | None = None
+
+
+@dataclass
+class SafetyConfig:
+    # Geofence centre. Defaults to the drone's home position.
+    home_lat: float | None = None
+    home_lon: float | None = None
+    max_distance_m: float = 500.0      # never fly to targets further than this from home
+    min_battery_pct: float = 50.0      # refuse to launch below this
+    rtl_battery_pct: float = 30.0      # return home during a mission below this
+    min_gps_sats: int = 6
+    max_mission_s: float = 600.0       # return home after this long no matter what
+    cooldown_s: float = 120.0          # minimum time between two automatic dispatches
+    min_dispatch_conf: float = 0.5     # minimum detection confidence that may launch the drone
+
+
+@dataclass
+class TelegramConfig:
+    bot_token: str = ""
+    chat_id: str = ""
+
+
+@dataclass
+class NotifyConfig:
+    telegram: TelegramConfig = field(default_factory=TelegramConfig)
+    # POST every event as JSON to this URL (optional)
+    webhook_url: str = ""
+
+
+@dataclass
+class WebConfig:
+    host: str = "0.0.0.0"
+    port: int = 8090
+    # Set a password to protect the dashboard (username: admin)
+    password: str = ""
+
+
+@dataclass
+class StorageConfig:
+    data_dir: str = "data"
+    keep_events: int = 500
+
+
+@dataclass
+class AppConfig:
+    cameras: list[CameraConfig] = field(default_factory=list)
+    watch: list[WatchClass] = field(default_factory=_default_watch)
+    detector: DetectorConfig = field(default_factory=DetectorConfig)
+    threat: ThreatConfig = field(default_factory=ThreatConfig)
+    drone: DroneConfig = field(default_factory=DroneConfig)
+    safety: SafetyConfig = field(default_factory=SafetyConfig)
+    notify: NotifyConfig = field(default_factory=NotifyConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+    storage: StorageConfig = field(default_factory=StorageConfig)
+
+    def watch_map(self) -> dict[str, WatchClass]:
+        return {w.label.lower(): w for w in self.watch}
+
+
+# ─── Loading ──────────────────────────────────────────────────────────────────
+
+
+def _build(cls: type, data: Any, path: str) -> Any:
+    """Recursively build dataclass `cls` from plain YAML data."""
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: expected a mapping, got {type(data).__name__}")
+    fields = {f.name: f for f in dataclasses.fields(cls)}
+    unknown = set(data) - set(fields)
+    if unknown:
+        raise ConfigError(f"{path}: unknown key(s): {', '.join(sorted(unknown))}")
+    kwargs: dict[str, Any] = {}
+    hints = {f.name: f.type for f in dataclasses.fields(cls)}
+    for name, value in data.items():
+        kwargs[name] = _convert(hints[name], value, f"{path}.{name}")
+    try:
+        return cls(**kwargs)
+    except TypeError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+
+
+_NESTED = {
+    "TapoConfig": TapoConfig,
+    "CameraConfig": CameraConfig,
+    "WatchClass": WatchClass,
+    "DetectorConfig": DetectorConfig,
+    "ThreatConfig": ThreatConfig,
+    "DroneConfig": DroneConfig,
+    "SafetyConfig": SafetyConfig,
+    "TelegramConfig": TelegramConfig,
+    "NotifyConfig": NotifyConfig,
+    "WebConfig": WebConfig,
+    "StorageConfig": StorageConfig,
+}
+
+
+def _convert(hint: Any, value: Any, path: str) -> Any:
+    hint_s = hint if isinstance(hint, str) else getattr(hint, "__name__", str(hint))
+    if value is None:
+        return None
+    if hint_s.startswith("list["):
+        inner = hint_s[5:-1]
+        if not isinstance(value, list):
+            raise ConfigError(f"{path}: expected a list")
+        return [_convert(inner, v, f"{path}[{i}]") for i, v in enumerate(value)]
+    base = hint_s.replace(" | None", "")
+    if base in _NESTED:
+        return _build(_NESTED[base], value, path)
+    try:
+        if base == "float":
+            return float(value)
+        if base == "int":
+            return int(value)
+        if base == "bool":
+            if isinstance(value, str):
+                return value.strip().lower() in ("1", "true", "yes", "on")
+            return bool(value)
+        if base == "str":
+            return str(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{path}: invalid value {value!r} (expected {base})") from None
+    return value
+
+
+def _expand_env(obj: Any) -> Any:
+    """Allow ${VAR} in string values so passwords can stay out of the file."""
+    if isinstance(obj, str):
+        return os.path.expandvars(obj)
+    if isinstance(obj, list):
+        return [_expand_env(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _expand_env(v) for k, v in obj.items()}
+    return obj
+
+
+def load_config(path: str | Path) -> AppConfig:
+    p = Path(path)
+    if not p.exists():
+        raise ConfigError(f"config file not found: {p}")
+    with p.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    cfg: AppConfig = _build(AppConfig, _expand_env(raw), "config")
+    validate(cfg, base_dir=p.parent)
+    return cfg
+
+
+def _check_range(cam: str, key: str, value: float | None, lo: float, hi: float) -> None:
+    if value is not None and not (lo <= value <= hi):
+        raise ConfigError(f"camera '{cam}': {key} must be between {lo} and {hi} (got {value})")
+
+
+def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
+    if not cfg.cameras:
+        raise ConfigError("config: add at least one camera under `cameras`")
+    names = set()
+    for cam in cfg.cameras:
+        if cam.name in names:
+            raise ConfigError(f"camera names must be unique: '{cam.name}'")
+        names.add(cam.name)
+        src = cam.resolved_source()
+        # Resolve relative video paths against the config file's folder.
+        if base_dir is not None and cam.tapo is None and "://" not in src and not src.isdigit():
+            candidate = (base_dir / src).resolve()
+            if candidate.exists():
+                cam.source = str(candidate)
+        if (cam.lat is None) != (cam.lon is None):
+            raise ConfigError(f"camera '{cam.name}': set both lat and lon, or neither")
+        _check_range(cam.name, "heading_deg", cam.heading_deg, 0, 360)
+        _check_range(cam.name, "tilt_deg", cam.tilt_deg, -30, 90)
+        _check_range(cam.name, "hfov_deg", cam.hfov_deg, 1, 179)
+        _check_range(cam.name, "vfov_deg", cam.vfov_deg, 1, 179)
+        _check_range(cam.name, "height_m", cam.height_m, 0.1, 100)
+        _check_range(cam.name, "max_range_m", cam.max_range_m, 1, 2000)
+    if cfg.drone.type not in ("sim", "mavlink", "off"):
+        raise ConfigError("drone.type must be 'sim', 'mavlink' or 'off'")
+    if not cfg.watch:
+        raise ConfigError("watch: list at least one class to look for")
+    labels: set[str] = set()
+    for w in cfg.watch:
+        lab = w.label.strip().lower()
+        if lab in labels:
+            raise ConfigError(f"watch: label '{w.label}' is listed twice")
+        labels.add(lab)
+        if w.exclude and w.dispatch:
+            raise ConfigError(f"watch '{w.label}': exclude and dispatch cannot both be true")
+        if w.min_height_m is not None and w.max_height_m is not None and w.min_height_m >= w.max_height_m:
+            raise ConfigError(f"watch '{w.label}': min_height_m must be below max_height_m")
+    if all(w.exclude for w in cfg.watch):
+        raise ConfigError("watch: every class is `exclude: true`, nothing would ever alert")
+    if cfg.safety.rtl_battery_pct >= cfg.safety.min_battery_pct:
+        raise ConfigError("safety.rtl_battery_pct must be lower than safety.min_battery_pct")
+    if cfg.detector.analysis_fps <= 0:
+        raise ConfigError("detector.analysis_fps must be > 0")
