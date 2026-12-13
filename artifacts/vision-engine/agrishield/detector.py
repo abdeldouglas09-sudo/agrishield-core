@@ -35,6 +35,10 @@ class Detection:
     x2: float
     y2: float
     track_id: int | None
+    # Set by the camera pipeline when the detection is ignored (excluded class,
+    # wrong real-world size). Ignored detections never alert or dispatch.
+    rejected: str | None = None
+    height_m: float | None = None  # estimated real-world height, if the camera aim is known
 
     @property
     def area(self) -> float:

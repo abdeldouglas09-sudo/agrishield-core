@@ -62,6 +62,16 @@ class CameraConfig:
     hfov_deg: float = 95.0         # horizontal field of view
     vfov_deg: float = 55.0         # vertical field of view
     max_range_m: float = 80.0      # cap on the distance estimate
+    # Set false if the camera can move on its own (Tapo "Smart Tracking",
+    # "Patrol", privacy mode, or someone panning it in the app). Ground
+    # projection needs a fixed view, so a moving camera sends the drone to the
+    # camera itself and the size check is skipped.
+    fixed_orientation: bool = True
+
+    @property
+    def aim_known(self) -> bool:
+        """True when a pixel can be projected to a GPS point on the ground."""
+        return self.lat is not None and self.heading_deg is not None and self.fixed_orientation
 
     def resolved_source(self) -> str:
         if self.tapo is not None:
@@ -79,17 +89,36 @@ class WatchClass:
     min_conf: float | None = None  # per-class override of detector.min_conf
     # extra words that mean the same thing ("boar", "hog"); open-vocabulary models only
     aliases: list[str] = field(default_factory=list)
+    # Detected but deliberately ignored: no alert, no drone, grey box on the
+    # dashboard. Use for livestock ("cattle", "horse", "goat") so the model has
+    # a better word than "wild boar" for them.
+    exclude: bool = False
+    # Real-world size check, using the camera aim to turn the box into metres.
+    # A "wild boar" box taller than max_height_m is treated as not a hog
+    # (cattle, horses and deer stand taller than hogs). Skipped when the camera
+    # aim is unknown or the object is beyond max_range_m.
+    min_height_m: float | None = None
+    max_height_m: float | None = None
 
     @property
     def display(self) -> str:
         return self.name or self.label
 
 
+# Adult feral hogs stand about 0.5-0.9 m at the shoulder; with the head up the
+# box can reach ~1.1 m. Cattle, horses and white-tailed deer are 1.0-1.7 m.
+HOG_MAX_HEIGHT_M = 1.2
+HOG_MIN_HEIGHT_M = 0.2
+
+
 def _default_watch() -> list[WatchClass]:
-    # Livestock words (sheep, cow, goat) are left out on purpose: open-vocabulary
-    # models then label wild boar as livestock. Add them only if you need them.
+    # Livestock words (sheep, cow, goat) are left out of the default prompt on
+    # purpose: open-vocabulary models then tend to label wild boar as livestock.
+    # Cattle and horses are instead rejected by the size check on "wild boar".
+    # On a livestock farm, add them as `exclude: true` classes (see config.example.yaml).
     return [
-        WatchClass("wild boar", "خنزير بري", dispatch=True, aliases=["boar", "feral pig", "hog"]),
+        WatchClass("wild boar", "خنزير بري", dispatch=True, aliases=["boar", "feral pig", "hog"],
+                   min_height_m=HOG_MIN_HEIGHT_M, max_height_m=HOG_MAX_HEIGHT_M),
         WatchClass("person", "شخص", dispatch=True),
         WatchClass("car", "سيارة", dispatch=False, aliases=["truck", "pickup truck"]),
         WatchClass("motorcycle", "دراجة نارية", dispatch=True),
@@ -292,6 +321,11 @@ def load_config(path: str | Path) -> AppConfig:
     return cfg
 
 
+def _check_range(cam: str, key: str, value: float | None, lo: float, hi: float) -> None:
+    if value is not None and not (lo <= value <= hi):
+        raise ConfigError(f"camera '{cam}': {key} must be between {lo} and {hi} (got {value})")
+
+
 def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
     if not cfg.cameras:
         raise ConfigError("config: add at least one camera under `cameras`")
@@ -308,10 +342,28 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
                 cam.source = str(candidate)
         if (cam.lat is None) != (cam.lon is None):
             raise ConfigError(f"camera '{cam.name}': set both lat and lon, or neither")
+        _check_range(cam.name, "heading_deg", cam.heading_deg, 0, 360)
+        _check_range(cam.name, "tilt_deg", cam.tilt_deg, -30, 90)
+        _check_range(cam.name, "hfov_deg", cam.hfov_deg, 1, 179)
+        _check_range(cam.name, "vfov_deg", cam.vfov_deg, 1, 179)
+        _check_range(cam.name, "height_m", cam.height_m, 0.1, 100)
+        _check_range(cam.name, "max_range_m", cam.max_range_m, 1, 2000)
     if cfg.drone.type not in ("sim", "mavlink", "off"):
         raise ConfigError("drone.type must be 'sim', 'mavlink' or 'off'")
     if not cfg.watch:
         raise ConfigError("watch: list at least one class to look for")
+    labels: set[str] = set()
+    for w in cfg.watch:
+        lab = w.label.strip().lower()
+        if lab in labels:
+            raise ConfigError(f"watch: label '{w.label}' is listed twice")
+        labels.add(lab)
+        if w.exclude and w.dispatch:
+            raise ConfigError(f"watch '{w.label}': exclude and dispatch cannot both be true")
+        if w.min_height_m is not None and w.max_height_m is not None and w.min_height_m >= w.max_height_m:
+            raise ConfigError(f"watch '{w.label}': min_height_m must be below max_height_m")
+    if all(w.exclude for w in cfg.watch):
+        raise ConfigError("watch: every class is `exclude: true`, nothing would ever alert")
     if cfg.safety.rtl_battery_pct >= cfg.safety.min_battery_pct:
         raise ConfigError("safety.rtl_battery_pct must be lower than safety.min_battery_pct")
     if cfg.detector.analysis_fps <= 0:

@@ -15,7 +15,7 @@ from .camera import CameraReader
 from .config import AppConfig, CameraConfig
 from .detector import Detection, Detector
 from .events import EventStore, Notifier
-from .geo import project_to_ground
+from .geo import object_height_m, project_to_ground
 from .mission import Mission, MissionRunner, MissionTarget
 from .threat import ThreatAnalyzer, ThreatEvent
 from .vehicle import Vehicle
@@ -48,6 +48,8 @@ class CameraPipeline:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.last_detections: list[Detection] = []
+        self.last_rejected: list[Detection] = []
+        self.rejected_total: dict[str, int] = {}
         self.analysis_fps = 0.0
         self.error: str | None = None
         self.frames_analysed = 0
@@ -75,6 +77,13 @@ class CameraPipeline:
                 "frames_analysed": self.frames_analysed,
                 "detector_error": self.error,
                 "located": self.cfg.lat is not None,
+                "aim_known": self.cfg.aim_known,
+                "ignored": [
+                    {"label": d.label, "reason": d.rejected, "confidence": round(d.confidence, 2),
+                     "height_m": None if d.height_m is None else round(d.height_m, 2)}
+                    for d in self.last_rejected
+                ],
+                "ignored_total": dict(self.rejected_total),
                 "lat": self.cfg.lat,
                 "lon": self.cfg.lon,
                 "objects": [
@@ -96,11 +105,41 @@ class CameraPipeline:
         if c.lat is None or c.lon is None:
             return None
         u, v = det.bottom_center
+        # A camera that pans/auto-tracks has no known heading: target the camera itself.
+        heading = c.heading_deg if c.fixed_orientation else None
         return project_to_ground(
-            cam_lat=c.lat, cam_lon=c.lon, height_m=c.height_m, heading_deg=c.heading_deg,
+            cam_lat=c.lat, cam_lon=c.lon, height_m=c.height_m, heading_deg=heading,
             tilt_deg=c.tilt_deg, hfov_deg=c.hfov_deg, vfov_deg=c.vfov_deg, max_range_m=c.max_range_m,
             u=u, v=v,
         )
+
+    def screen(self, dets: list[Detection]) -> tuple[list[Detection], list[Detection]]:
+        """Split detections into (kept, rejected). Livestock exclusion lives here:
+        excluded classes (e.g. cattle) and boxes whose real-world height does not
+        fit the class (e.g. a 1.5 m "wild boar") are rejected."""
+        c = self.cfg
+        kept: list[Detection] = []
+        rejected: list[Detection] = []
+        for d in dets:
+            wc = self.app.watch.get(d.label)
+            if c.aim_known and wc is not None and (wc.min_height_m is not None or wc.max_height_m is not None):
+                d.height_m = object_height_m(
+                    height_m=c.height_m, tilt_deg=c.tilt_deg, vfov_deg=c.vfov_deg,
+                    max_range_m=c.max_range_m, v_top=d.y1, v_bottom=d.y2,
+                )
+            if wc is not None and wc.exclude:
+                d.rejected = "excluded class"
+            elif d.height_m is not None and wc is not None:
+                if wc.max_height_m is not None and d.height_m > wc.max_height_m:
+                    d.rejected = f"too tall for {wc.label} ({d.height_m:.1f} m > {wc.max_height_m:g} m)"
+                elif wc.min_height_m is not None and d.height_m < wc.min_height_m:
+                    d.rejected = f"too small for {wc.label} ({d.height_m:.2f} m < {wc.min_height_m:g} m)"
+            if d.rejected:
+                rejected.append(d)
+                self.rejected_total[d.label] = self.rejected_total.get(d.label, 0) + 1
+            else:
+                kept.append(d)
+        return kept, rejected
 
     def _run(self) -> None:
         period = 1.0 / self.app.cfg.detector.analysis_fps
@@ -130,10 +169,12 @@ class CameraPipeline:
                 self._stop.wait(5)
                 continue
             self.error = None
+            dets, rejected = self.screen(dets)
             self.last_detections = dets
+            self.last_rejected = rejected
             self.frames_analysed += 1
             events = self.analyzer.update(dets, frame.timestamp)
-            annotated = self._annotate(frame.image, dets)
+            annotated = self._annotate(frame.image, dets, rejected)
             ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
             if ok:
                 with self._jpeg_lock:
@@ -150,7 +191,7 @@ class CameraPipeline:
             if remaining > 0:
                 self._stop.wait(remaining)
 
-    def _annotate(self, img: np.ndarray, dets: list[Detection]) -> np.ndarray:
+    def _annotate(self, img: np.ndarray, dets: list[Detection], rejected: list[Detection] = ()) -> np.ndarray:
         out = img.copy()
         h, w = out.shape[:2]
         tracks = self.analyzer.tracks
@@ -173,6 +214,13 @@ class CameraPipeline:
             y = max(th + 6, p1[1])
             cv2.rectangle(out, (p1[0], y - th - 6), (p1[0] + tw + 6, y), color, -1)
             cv2.putText(out, text, (p1[0] + 3, y - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * scale, (255, 255, 255), 2)
+        for d in rejected:  # thin grey box: seen, deliberately ignored
+            p1 = (int(d.x1 * w), int(d.y1 * h))
+            p2 = (int(d.x2 * w), int(d.y2 * h))
+            cv2.rectangle(out, p1, p2, (128, 128, 128), 1)
+            text = f"{d.label} (ignored)" if d.rejected == "excluded class" else f"not {d.label}: {d.height_m:.1f} m"
+            cv2.putText(out, text, (p1[0] + 3, max(14, p1[1] - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45 * scale,
+                        (200, 200, 200), 1)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S") + f"  {self.cfg.name}"
         cv2.putText(out, stamp, (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * scale, (255, 255, 255), 2)
         return out
