@@ -1,5 +1,10 @@
 """A tiny MAVLink autopilot (ArduCopter-like) for tests: speaks real MAVLink
-over UDP, accepts mode / arm / takeoff / goto / RTL and flies a point mass."""
+over UDP, accepts mode / arm / disarm / takeoff / goto / RTL / LAND / BRAKE,
+takes mission uploads, and flies a point mass.
+
+Test hooks: `pilot_set_mode()` flips the "RC mode switch", `silent = True`
+stops all transmissions (link loss), `signing_key` signs everything it sends.
+"""
 
 from __future__ import annotations
 
@@ -17,9 +22,18 @@ MODE_NAMES = {v: k for k, v in COPTER_MODES.items()}
 
 
 class FakeAutopilot:
-    def __init__(self, port: int, home=(31.95, 35.93), speed_factor: float = 20.0, battery: float = 90.0):
+    def __init__(self, port: int, home=(31.95, 35.93), speed_factor: float = 20.0, battery: float = 90.0,
+                 sysid: int = 1, signing_key: bytes | None = None):
         # Send to the GCS, which listens with udpin on `port`.
-        self.conn = mavutil.mavlink_connection(f"udpout:127.0.0.1:{port}", source_system=1, source_component=1)
+        self.conn = mavutil.mavlink_connection(f"udpout:127.0.0.1:{port}", source_system=sysid, source_component=1)
+        if signing_key is not None:
+            self.conn.setup_signing(signing_key, sign_outgoing=True)
+        self.sysid = sysid
+        self.silent = False
+        self.mission: list = []          # MISSION_ITEM_INT messages received, by seq
+        self._mission_expected = 0
+        self.battery_temp_c = 41.5
+        self.wind = (4.0, 200.0)         # speed m/s, from-direction deg
         self.lat, self.lon = home
         self.home = home
         self.alt = 0.0
@@ -41,8 +55,16 @@ class FakeAutopilot:
         self._stop.set()
 
     # MAVLink out
+    def pilot_set_mode(self, name: str):
+        """Simulate the pilot moving the RC flight-mode switch."""
+        self.mode = COPTER_MODES[name]
+        if name in ("LOITER", "BRAKE", "ALT_HOLD", "STABILIZE", "POSHOLD"):
+            self.target = None
+
     def _sender(self):
         while not self._stop.wait(0.2):
+            if self.silent:
+                continue
             base = m.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (m.MAV_MODE_FLAG_SAFETY_ARMED if self.armed else 0)
             self.conn.mav.heartbeat_send(m.MAV_TYPE_QUADROTOR, m.MAV_AUTOPILOT_ARDUPILOTMEGA, base, self.mode,
                                          m.MAV_STATE_ACTIVE)
@@ -50,6 +72,11 @@ class FakeAutopilot:
                                                    int(self.alt * 1000), int(self.alt * 1000), 0, 0, 0, 0)
             self.conn.mav.sys_status_send(0, 0, 0, 500, 15800, -1, int(self.battery), 0, 0, 0, 0, 0, 0)
             self.conn.mav.gps_raw_int_send(0, 3, int(self.lat * 1e7), int(self.lon * 1e7), 0, 65535, 65535, 0, 0, 12)
+            self.conn.mav.battery_status_send(0, 1, 3, int(self.battery_temp_c * 100), [15800] + [65535] * 9, -1,
+                                              -1, -1, int(self.battery))
+            self.conn.mav.wind_send(self.wind[1], self.wind[0], 0)
+            landed = m.MAV_LANDED_STATE_IN_AIR if self.alt > 0.5 else m.MAV_LANDED_STATE_ON_GROUND
+            self.conn.mav.extended_sys_state_send(0, landed)
 
     def _ack(self, cmd, result=m.MAV_RESULT_ACCEPTED):
         self.conn.mav.command_ack_send(cmd, result)
@@ -58,8 +85,12 @@ class FakeAutopilot:
     def _receiver(self):
         while not self._stop.is_set():
             msg = self.conn.recv_match(blocking=True, timeout=0.5)
-            if msg is None:
+            if msg is None or self.silent:
                 continue
+            if msg.get_srcSystem() == self.sysid:
+                continue
+            if getattr(msg, "target_system", self.sysid) not in (0, self.sysid):
+                continue  # addressed to another drone
             t = msg.get_type()
             if t == "COMMAND_LONG":
                 c = msg.command
@@ -68,10 +99,20 @@ class FakeAutopilot:
                     self.mode = int(msg.param2)
                     if self.mode == COPTER_MODES["RTL"]:
                         self.target = (self.home[0], self.home[1], max(self.alt, 15))
+                    elif self.mode == COPTER_MODES["LAND"]:
+                        self.target = (self.lat, self.lon, 0.0)
+                    elif self.mode in (COPTER_MODES["BRAKE"], COPTER_MODES["LOITER"]):
+                        self.target = None
                     self._ack(c)
                 elif c == m.MAV_CMD_COMPONENT_ARM_DISARM:
-                    self.armed = msg.param1 == 1
-                    self._ack(c)
+                    if msg.param1 == 1:
+                        self.armed = True
+                        self._ack(c)
+                    elif self.alt > 0.5 and int(msg.param2) != 21196:
+                        self._ack(c, m.MAV_RESULT_DENIED)  # ArduCopter refuses to disarm in the air
+                    else:
+                        self.armed = False
+                        self._ack(c)
                 elif c == m.MAV_CMD_NAV_TAKEOFF:
                     if self.armed and self.mode == COPTER_MODES["GUIDED"]:
                         self.target = (self.lat, self.lon, msg.param7)
@@ -90,6 +131,19 @@ class FakeAutopilot:
                     self._ack(c)
                 else:
                     self._ack(c)
+            elif t == "MISSION_COUNT":
+                self._mission_expected = msg.count
+                self.mission = []
+                self.conn.mav.mission_request_int_send(msg.get_srcSystem(), msg.get_srcComponent(), 0)
+            elif t == "MISSION_ITEM_INT":
+                if msg.seq == len(self.mission):
+                    self.mission.append(msg)
+                if len(self.mission) < self._mission_expected:
+                    self.conn.mav.mission_request_int_send(msg.get_srcSystem(), msg.get_srcComponent(),
+                                                           len(self.mission))
+                else:
+                    self.conn.mav.mission_ack_send(msg.get_srcSystem(), msg.get_srcComponent(),
+                                                   m.MAV_MISSION_ACCEPTED)
             elif t == "SET_POSITION_TARGET_GLOBAL_INT":
                 if self.armed and self.mode == COPTER_MODES["GUIDED"] and self.alt > 1:
                     self.target = (msg.lat_int / 1e7, msg.lon_int / 1e7, msg.alt)
@@ -107,11 +161,11 @@ class FakeAutopilot:
                 mv = min(dist, self.speed * step)
                 self.lat, self.lon = destination(self.lat, self.lon, bearing_deg(self.lat, self.lon, tlat, tlon), mv)
                 dist -= mv
-            if self.mode == COPTER_MODES["RTL"] and dist < 1:
+            if self.mode in (COPTER_MODES["RTL"], COPTER_MODES["LAND"]) and dist < 1:
                 talt = 0
             dz = talt - self.alt
             self.alt += math.copysign(min(abs(dz), 3.0 * step), dz)
-            if self.mode == COPTER_MODES["RTL"] and dist < 1 and self.alt <= 0.05:
+            if self.mode in (COPTER_MODES["RTL"], COPTER_MODES["LAND"]) and dist < 1 and self.alt <= 0.05:
                 self.alt = 0
                 self.armed = False
                 self.mode = COPTER_MODES["LOITER"]
