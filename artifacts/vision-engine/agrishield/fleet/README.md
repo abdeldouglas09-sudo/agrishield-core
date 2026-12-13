@@ -51,3 +51,4 @@ check (or ArduPilot terrain following / rangefinder) before field use.
 - Hooking `FleetCoordinator` into `app.py` (cameras -> engage_herd) and the web API.
 - Per-sector charging pads (all drones currently share one home pad).
 - Several drones on one radio link: needs `target_sysid` in vehicle_mavlink (other thread).
+- Per-drone safety uses `agrishield.failsafe.check()` (critical LAND, geofence, RTL floor) as a backstop under the fleet handover thresholds.

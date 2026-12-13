@@ -85,6 +85,8 @@ class SteppedSimVehicle(Vehicle):
         self.mode = mode
         if mode == "RTL":
             self.target = (self.home, max(self.alt, 15.0))
+        elif mode == "LAND":
+            self.target = (self.pos, 0.0)
         elif mode in ("LOITER", "POSHOLD", "ALT_HOLD", "STABILIZE"):
             self.target = None
 

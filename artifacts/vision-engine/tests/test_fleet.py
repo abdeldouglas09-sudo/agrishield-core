@@ -299,3 +299,18 @@ def test_coordinator_drives_threaded_sim_vehicle():
     finally:
         for v in vs.values():
             v.stop()
+
+
+def test_shared_failsafe_lands_in_place_on_critical_battery():
+    cfg = FleetConfig(boundary=square(500), max_drones=2, target_response_s=100)
+    sim = FleetSim(cfg, 2)
+    assert sim.run(600, until=lambda s: s.states()["D1"] == "on_duty")
+    v = sim.vehicles["D1"]
+    v.battery = 6.0
+    v.batt_fs_pct = 0.0          # take the sim autopilot's own battery failsafe out of the picture
+    pos = v.pos
+    sim.run(1)
+    assert v.mode == "LAND" and sim.states()["D1"] == "returning"
+    assert "failsafe" in sim.kinds()
+    sim.run(60)
+    assert not v.armed and dist(pos, v.pos) < 15.0

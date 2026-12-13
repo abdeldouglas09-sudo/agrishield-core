@@ -31,6 +31,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .. import failsafe
+from ..config import SafetyConfig
 from ..vehicle import Vehicle
 from . import energy, handover, herding
 from .config import FleetConfig
@@ -39,10 +41,11 @@ from .sectors import FleetPlan, Sector, plan_fleet, resplit
 
 log = logging.getLogger(__name__)
 
-# Same list as mission.PILOT_MODES (copied, not imported, so this package
-# loads without mission.py's config dependencies).
-PILOT_MODES = {"STABILIZE", "ACRO", "ALT_HOLD", "LOITER", "POSHOLD", "SPORT", "DRIFT", "MANUAL", "AUTO", "BRAKE"}
-FAILSAFE_MODES = {"RTL", "LAND", "SMART_RTL"}
+# Shared with mission.py: never command in a pilot mode, never override the
+# autopilot's own recovery modes. Any other non-GUIDED mode (AUTO, BRAKE, ...)
+# means something else is flying the drone, so it is treated like a pilot.
+PILOT_MODES = failsafe.PILOT_MODES
+FAILSAFE_MODES = failsafe.RECOVERY_MODES
 AIRBORNE_MANAGED = {"launching", "to_station", "on_duty", "herding"}
 GOTO_RESEND_S = 2.0
 ARRIVE_M = 8.0
@@ -84,10 +87,11 @@ class Herd:
 
 class FleetCoordinator:
     def __init__(self, vehicles: dict[str, Vehicle], cfg: FleetConfig,
-                 on_event: Callable[[dict], None] | None = None):
+                 on_event: Callable[[dict], None] | None = None, safety: SafetyConfig | None = None):
         self.cfg = cfg
         self.spec = cfg.spec
         self.plan: FleetPlan = plan_fleet(cfg, available=len(vehicles))
+        self.safety = safety or self._default_safety()
         self.frame = self.plan.frame
         self.protected = [[self.frame.to_xy(p[0], p[1]) for p in z] for z in cfg.protected_zones]
         self.slots = {vid: Slot(vid, v) for vid, v in vehicles.items()}
@@ -231,6 +235,8 @@ class FleetCoordinator:
         if s.state in ("returning", "pilot", "lost"):
             if not t.armed:
                 self._release(s, "ground", "landed")
+            elif s.state == "returning":
+                self._shared_failsafe(s, t)    # critical battery: land in place
             return
         if s.state == "ground" and t.armed and t.rel_alt_m > 2.0:
             self._release(s, "pilot", "airborne without being launched by the fleet")
@@ -244,6 +250,8 @@ class FleetCoordinator:
             if t.mode != "GUIDED":
                 self._release(s, "pilot", f"pilot took control ({t.mode})")
                 return
+        if self._shared_failsafe(s, t):
+            return
         temp = getattr(t, "battery_temp_c", None)
         if temp is not None and temp > self.spec.max_flight_temp_c:
             self._rtl(s, f"battery {temp:.0f}C over flight limit")
@@ -254,6 +262,40 @@ class FleetCoordinator:
         th = self._thresholds(s, pos)
         if t.battery_pct <= th.must_leave_pct:
             self._rtl(s, f"battery {t.battery_pct:.0f}% at return threshold {th.must_leave_pct:.0f}%")
+
+    def _default_safety(self) -> SafetyConfig:
+        """Per-drone rules from failsafe.py, sized to this farm. The fleet's own
+        handover threshold normally sends drones home first; these are the
+        backstop (critical LAND, geofence, minimum RTL level)."""
+        hlat, hlon = self.plan.frame.to_latlon(*self.plan.home)
+        reach = max(dist(self.plan.home, p) for p in self.plan.boundary)
+        return SafetyConfig(
+            home_lat=hlat, home_lon=hlon, max_distance_m=reach + self.cfg.herding.exit_margin_m + 100.0,
+            rtl_battery_pct=self.spec.reserve_pct, land_battery_pct=max(5.0, self.spec.reserve_pct - 7.0),
+            return_reserve_pct=self.spec.reserve_pct * 0.5,
+            fallback_drain_pct_per_min=energy.drain_pct_per_s(self.spec) * 60.0,
+            boundary=[list(p) for p in self.cfg.boundary], link_loss_s=self.cfg.link_loss_s,
+        )
+
+    def _shared_failsafe(self, s: Slot, t) -> bool:
+        """Apply failsafe.check(); True when it took the drone off duty."""
+        if not t.armed or t.rel_alt_m <= 2.0:
+            return False
+        hlat, hlon = self.plan.frame.to_latlon(*self.plan.home)
+        d = failsafe.check(t, (hlat, hlon), self.safety, self.spec.cruise_speed_ms, energy.drain_pct_per_s(self.spec))
+        if d is None:
+            return False
+        if d.action == "land":
+            if t.mode != "LAND":
+                ok = s.vehicle.set_mode("LAND")
+                self._release(s, "returning", f"{d.kind}: land now" + ("" if ok else " (LAND REFUSED)"))
+                self._event("failsafe", s.id, d.reason)
+            return True
+        if s.state in AIRBORNE_MANAGED:
+            self._event("failsafe", s.id, d.reason)
+            self._rtl(s, d.kind)
+            return True
+        return False
 
     # ── Sector management ────────────────────────────────────────────────────
 
