@@ -416,10 +416,35 @@ def _expand_env(obj: Any) -> Any:
     return obj
 
 
+def load_dotenv(path: str | Path) -> None:
+    """Load KEY=VALUE lines from a .env file into os.environ (existing vars win).
+
+    Lets camera passwords live in a local, git-ignored .env next to config.yaml
+    and be referenced as ${TAPO_PASSWORD}.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.lower().startswith("export "):
+            key = key[7:].strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
 def load_config(path: str | Path) -> AppConfig:
     p = Path(path)
     if not p.exists():
         raise ConfigError(f"config file not found: {p}")
+    load_dotenv(p.parent / ".env")
     with p.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
     cfg: AppConfig = _build(AppConfig, _expand_env(raw), "config")
@@ -440,6 +465,13 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         if cam.name in names:
             raise ConfigError(f"camera names must be unique: '{cam.name}'")
         names.add(cam.name)
+        if cam.tapo is not None:
+            for key in ("ip", "username", "password"):
+                val = str(getattr(cam.tapo, key, "") or "").strip()
+                if not val or "${" in val:
+                    raise ConfigError(
+                        f"camera '{cam.name}': tapo.{key} is empty. Fill it in config.yaml, or in the "
+                        f".env file next to it (TAPO_IP / TAPO_USER / TAPO_PASSWORD)")
         src = cam.resolved_source()
         # Resolve relative video paths against the config file's folder.
         if base_dir is not None and cam.tapo is None and "://" not in src and not src.isdigit():
