@@ -67,11 +67,22 @@ class CameraConfig:
     # projection needs a fixed view, so a moving camera sends the drone to the
     # camera itself and the size check is skipped.
     fixed_orientation: bool = True
+    # "rgb" (normal / IR-night security camera such as Tapo C500) or "thermal"
+    # (a real thermal core: sees body heat, see thermal.py).
+    kind: str = "rgb"
+    # Model for this camera only (e.g. a thermal-trained .pt). Empty = detector.model,
+    # or for a thermal camera the training-free heat-blob detector.
+    model: str = ""
+    # "fixed" (mast / pole) or "drone" (on the drone: position, height and heading
+    # come from drone telemetry, tilt_deg is the gimbal pitch, 90 = straight down).
+    mount: str = "fixed"
 
     @property
     def aim_known(self) -> bool:
-        """True when a pixel can be projected to a GPS point on the ground."""
-        return self.lat is not None and self.heading_deg is not None and self.fixed_orientation
+        """True when a pixel can be projected to a GPS point on the ground
+        (fixed cameras; drone cameras use live telemetry instead)."""
+        return (self.mount == "fixed" and self.lat is not None and self.heading_deg is not None
+                and self.fixed_orientation)
 
     def resolved_source(self) -> str:
         if self.tapo is not None:
@@ -99,6 +110,13 @@ class WatchClass:
     # aim is unknown or the object is beyond max_range_m.
     min_height_m: float | None = None
     max_height_m: float | None = None
+    # Not sure enough to act on alone: when one of these crosses the virtual
+    # wall or comes closer, a drone is sent to look (see threat.py "verify").
+    verify: bool = False
+    # What a confirmed sighting leads to: "herd" (push it out with the drones),
+    # "intruder" (owner alert with evidence and a call-the-police button),
+    # "alert" (notify only) or "" (nothing beyond the normal sighting alert).
+    response: str = ""
 
     @property
     def display(self) -> str:
@@ -109,6 +127,9 @@ class WatchClass:
 # box can reach ~1.1 m. Cattle, horses and white-tailed deer are 1.0-1.7 m.
 HOG_MAX_HEIGHT_M = 1.2
 HOG_MIN_HEIGHT_M = 0.2
+# Label given to animals found by the broad first pass (detector.recall_words)
+# that the species check could not put in a watch class.
+ANIMAL_LABEL = "animal"
 
 
 def _default_watch() -> list[WatchClass]:
@@ -117,14 +138,17 @@ def _default_watch() -> list[WatchClass]:
     # Cattle and horses are instead rejected by the size check on "wild boar".
     # On a livestock farm, add them as `exclude: true` classes (see config.example.yaml).
     return [
-        WatchClass("wild boar", "خنزير بري", dispatch=True, aliases=["boar", "feral pig", "hog"],
-                   min_height_m=HOG_MIN_HEIGHT_M, max_height_m=HOG_MAX_HEIGHT_M),
-        WatchClass("person", "شخص", dispatch=True),
+        WatchClass("wild boar", "خنزير بري", dispatch=True, aliases=["boar", "feral pig", "hog", "wild pig"],
+                   min_height_m=HOG_MIN_HEIGHT_M, max_height_m=HOG_MAX_HEIGHT_M, response="herd",
+                   min_conf=0.2),   # low-confidence hogs are not ignored: they go to the drone-verify path
+        WatchClass("person", "شخص", dispatch=True, response="intruder"),
+        # Any four-legged animal the detector could not name with confidence
+        # (see detector.recall_words). Crossing the virtual wall sends a drone.
+        WatchClass(ANIMAL_LABEL, "حيوان غير محدد", dispatch=False, verify=True, response="alert", min_conf=0.15),
         WatchClass("car", "سيارة", dispatch=False, aliases=["truck", "pickup truck"]),
         WatchClass("motorcycle", "دراجة نارية", dispatch=True),
         WatchClass("dog", "كلب", dispatch=False),
-        WatchClass("fox", "ثعلب", dispatch=False),
-        WatchClass("jackal", "ابن آوى", dispatch=False),
+        WatchClass("coyote", "ذئب البراري (كايوتي)", dispatch=False, aliases=["fox"], response="alert"),
     ]
 
 
@@ -140,6 +164,20 @@ class DetectorConfig:
     min_conf: float = 0.3
     analysis_fps: float = 3.0      # frames analysed per second per camera
     tracker: str = "bytetrack.yaml"
+    # Two-stage detection. Measured on the sample videos (Dec 2026): with only
+    # hog words, YOLOE found 12-18 % of the hogs in a daylight sounder; with
+    # livestock words added it boxed ~97 % of them but called them "cow".
+    # So stage 1 looks for any animal (watch words + these), and stage 2
+    # re-checks each animal box on a close-up crop with hog vs livestock words,
+    # which labelled 71-92 % of the hog boxes correctly on the samples.
+    recall_words: list[str] = field(default_factory=lambda: ["cow", "horse", "deer", "goat", "sheep", "animal"])
+    species_check: bool = True
+    species_words: list[str] = field(default_factory=lambda: ["cow", "horse", "deer", "goat", "sheep", "dog"])
+    species_imgsz: int = 320
+    species_every_s: float = 2.0      # re-check a tracked animal at most this often
+    species_max_checks: int = 6       # per track; the vote is kept afterwards
+    # Night / dusk / fog preprocessing (conditions.py): "auto" or "off".
+    enhance: str = "auto"
 
 
 @dataclass
@@ -149,6 +187,14 @@ class ThreatConfig:
     require_approach: bool = False  # only dispatch when the object is moving closer
     approach_growth: float = 1.35  # box area growth that counts as "approaching"
     approach_window_s: float = 4.0
+    # Camera -> drone handoff. A dispatch-class object seen with confidence in
+    # [verify_min_conf, safety.min_dispatch_conf), or in a degraded scene
+    # (night, fog, dusk) below degraded_confirm_conf, cannot be confirmed by the
+    # camera: a drone goes to look instead of the camera guessing.
+    verify_min_conf: float = 0.2
+    degraded_confirm_conf: float = 0.6
+    # Votes kept per track for its label (stage-2 results flip between frames).
+    label_votes: int = 9
     # at most one sighting / approaching alert per camera and class in this period
     alert_interval_s: float = 60.0
 
@@ -222,6 +268,11 @@ class NotifyConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     # POST every event as JSON to this URL (optional)
     webhook_url: str = ""
+    # Shown in intruder alerts so the owner can call with one tap. AgriShield
+    # never calls the police by itself: a false alarm from software can bring
+    # fines and an armed response to the farm, so a human decides. Put the
+    # county sheriff's non-emergency number here if you prefer it to 911.
+    police_phone: str = "911"
 
 
 @dataclass
@@ -249,9 +300,27 @@ class AppConfig:
     notify: NotifyConfig = field(default_factory=NotifyConfig)
     web: WebConfig = field(default_factory=WebConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
+    wall: "WallConfig" = field(default_factory=lambda: _wall_cfg())
+    weather: "WeatherConfig" = field(default_factory=lambda: _weather_cfg())
+    thermal: "ThermalConfig" = field(default_factory=lambda: _thermal_cfg())
 
     def watch_map(self) -> dict[str, WatchClass]:
         return {w.label.lower(): w for w in self.watch}
+
+
+def _wall_cfg():
+    from .wall import WallConfig
+    return WallConfig()
+
+
+def _weather_cfg():
+    from .weather import WeatherConfig
+    return WeatherConfig()
+
+
+def _thermal_cfg():
+    from .thermal import ThermalConfig
+    return ThermalConfig()
 
 
 # ─── Loading ──────────────────────────────────────────────────────────────────
@@ -292,6 +361,21 @@ _NESTED = {
 }
 
 
+def _nested(name: str):
+    if name in _NESTED:
+        return _NESTED[name]
+    if name == "WallConfig":
+        from .wall import WallConfig
+        return WallConfig
+    if name in ("WeatherConfig", "WeatherLimits"):
+        from . import weather
+        return getattr(weather, name)
+    if name == "ThermalConfig":
+        from .thermal import ThermalConfig
+        return ThermalConfig
+    return None
+
+
 def _convert(hint: Any, value: Any, path: str) -> Any:
     hint_s = hint if isinstance(hint, str) else getattr(hint, "__name__", str(hint))
     if value is None:
@@ -302,9 +386,9 @@ def _convert(hint: Any, value: Any, path: str) -> Any:
         if not isinstance(value, list):
             raise ConfigError(f"{path}: expected a list")
         return [_convert(inner, v, f"{path}[{i}]") for i, v in enumerate(value)]
-    base = hint_s.replace(" | None", "")
-    if base in _NESTED:
-        return _build(_NESTED[base], value, path)
+    base = hint_s.replace(" | None", "").strip("'\"")
+    if _nested(base) is not None:
+        return _build(_nested(base), value, path)
     try:
         if base == "float":
             return float(value)
@@ -370,6 +454,10 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         _check_range(cam.name, "vfov_deg", cam.vfov_deg, 1, 179)
         _check_range(cam.name, "height_m", cam.height_m, 0.1, 100)
         _check_range(cam.name, "max_range_m", cam.max_range_m, 1, 2000)
+        if cam.kind not in ("rgb", "thermal"):
+            raise ConfigError(f"camera '{cam.name}': kind must be 'rgb' or 'thermal'")
+        if cam.mount not in ("fixed", "drone"):
+            raise ConfigError(f"camera '{cam.name}': mount must be 'fixed' or 'drone'")
     if cfg.drone.type not in ("sim", "mavlink", "off"):
         raise ConfigError("drone.type must be 'sim', 'mavlink' or 'off'")
     if not cfg.watch:
@@ -384,6 +472,8 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
             raise ConfigError(f"watch '{w.label}': exclude and dispatch cannot both be true")
         if w.min_height_m is not None and w.max_height_m is not None and w.min_height_m >= w.max_height_m:
             raise ConfigError(f"watch '{w.label}': min_height_m must be below max_height_m")
+        if w.response not in ("", "herd", "intruder", "alert"):
+            raise ConfigError(f"watch '{w.label}': response must be herd, intruder, alert or empty")
     if all(w.exclude for w in cfg.watch):
         raise ConfigError("watch: every class is `exclude: true`, nothing would ever alert")
     if cfg.safety.rtl_battery_pct >= cfg.safety.min_battery_pct:
@@ -393,5 +483,7 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
     if cfg.safety.boundary:
         if len(cfg.safety.boundary) < 3 or any(len(p) != 2 for p in cfg.safety.boundary):
             raise ConfigError("safety.boundary: give at least 3 points, each [lat, lon]")
+    if cfg.detector.enhance not in ("auto", "off"):
+        raise ConfigError("detector.enhance must be 'auto' or 'off'")
     if cfg.detector.analysis_fps <= 0:
         raise ConfigError("detector.analysis_fps must be > 0")

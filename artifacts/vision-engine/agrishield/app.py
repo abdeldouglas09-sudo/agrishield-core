@@ -11,15 +11,24 @@ from typing import Callable
 import cv2
 import numpy as np
 
+import dataclasses
+import itertools
+from dataclasses import dataclass, field
+
 from .camera import CameraReader
+from .conditions import Scene, enhance
 from .config import AppConfig, CameraConfig
-from .detector import Detection, Detector
+from .dataset import DatasetRecorder
+from .detector import Detection, Detector, hog_label
 from .events import EventStore, Notifier
 from .failsafe import FailsafeEvent, FailsafeMonitor
-from .geo import object_height_m, project_to_ground
+from .geo import haversine_m, metres_per_pixel_air, object_height_m, project_from_air, project_to_ground
 from .mission import Mission, MissionRunner, MissionTarget
+from .thermal import ThermalBlobDetector
 from .threat import ThreatAnalyzer, ThreatEvent
 from .vehicle import Vehicle
+from .wall import VirtualWall, WallEvent
+from .weather import WeatherGate
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +42,34 @@ MISSION_STATE_AR = {
     "failed": "فشلت المهمة",
 }
 
+SCENE_AR = {"day": "نهار", "lowlight": "إضاءة ضعيفة (فجر/غروب)", "night_ir": "ليل (رؤية ليلية IR)",
+            "fog": "ضباب/غبار", "dark": "ظلام تام"}
+RESPONSE_AR = {"herd": "تهجير بالدرونات", "intruder": "تنبيه دخيل", "alert": "تنبيه"}
+VERIFY_RADIUS_M = 40.0   # a drone-camera sighting this close to the target confirms it. GUESS
+
 DetectorFactory = Callable[[], "Detector"]
+
+
+@dataclass
+class Verification:
+    """A camera saw something it could not confirm; a drone went to look."""
+    id: int
+    camera: str
+    label: str
+    display: str
+    lat: float
+    lon: float
+    reason: str
+    started: float = field(default_factory=time.time)
+    mission_id: int | None = None
+    state: str = "pending"          # pending | confirmed | not_confirmed | unverified | failed
+    result_label: str | None = None
+    image: np.ndarray | None = field(default=None, repr=False)
+
+    def to_dict(self) -> dict:
+        d = dataclasses.asdict(self)
+        d.pop("image", None)
+        return d
 
 
 class CameraPipeline:
@@ -54,6 +90,7 @@ class CameraPipeline:
         self.analysis_fps = 0.0
         self.error: str | None = None
         self.frames_analysed = 0
+        self.scene: Scene | None = None
 
     def start(self) -> None:
         self.reader.start()
@@ -77,8 +114,11 @@ class CameraPipeline:
                 "analysis_fps": round(self.analysis_fps, 1),
                 "frames_analysed": self.frames_analysed,
                 "detector_error": self.error,
-                "located": self.cfg.lat is not None,
+                "located": self.cfg.lat is not None or self.cfg.mount == "drone",
                 "aim_known": self.cfg.aim_known,
+                "kind": self.cfg.kind,
+                "mount": self.cfg.mount,
+                "scene": self.scene.to_dict() if self.scene else None,
                 "ignored": [
                     {"label": d.label, "reason": d.rejected, "confidence": round(d.confidence, 2),
                      "height_m": None if d.height_m is None else round(d.height_m, 2)}
@@ -101,8 +141,27 @@ class CameraPipeline:
         )
         return s
 
+    def metres_per_px(self, width_px: int) -> float | None:
+        """Ground size of a pixel, for the thermal blob sizer (drone cameras only)."""
+        if self.cfg.mount != "drone" or self.app.vehicle is None:
+            return None
+        t = self.app.vehicle.telemetry()
+        if not t.connected or t.rel_alt_m < 3.0:
+            return None
+        return metres_per_pixel_air(t.rel_alt_m, self.cfg.tilt_deg, self.cfg.hfov_deg, width_px)
+
     def locate(self, det: Detection) -> tuple[float, float, float] | None:
         c = self.cfg
+        if c.mount == "drone":
+            if self.app.vehicle is None:
+                return None
+            t = self.app.vehicle.telemetry()
+            if not t.connected or t.lat is None:
+                return None
+            u, v = det.center if c.tilt_deg >= 60 else det.bottom_center
+            return project_from_air(lat=t.lat, lon=t.lon, alt_m=t.rel_alt_m, heading_deg=t.heading_deg,
+                                    pitch_down_deg=c.tilt_deg, hfov_deg=c.hfov_deg, vfov_deg=c.vfov_deg,
+                                    u=u, v=v, max_range_m=max(c.max_range_m, 400.0))
         if c.lat is None or c.lon is None:
             return None
         u, v = det.bottom_center
@@ -162,20 +221,27 @@ class CameraPipeline:
                 self._stop.wait(0.05)
                 continue
             last_index = frame.index
+            image = frame.image
+            if self.cfg.kind == "rgb" and self.app.cfg.detector.enhance == "auto":
+                # Night IR / dusk / fog: clean the frame up before the detector sees it.
+                image, self.scene = enhance(image)
             try:
-                dets = self.detector.detect(frame.image)
+                dets = self.detector.detect(image)
             except Exception as exc:
                 self.error = f"detection error: {exc}"
                 log.exception("[%s] detection failed", self.cfg.name)
                 self._stop.wait(5)
                 continue
             self.error = None
+            for d in dets:
+                d.scene = self.scene.kind if self.scene else None
+            self.analyzer.resolve_labels(dets)
             dets, rejected = self.screen(dets)
             self.last_detections = dets
             self.last_rejected = rejected
             self.frames_analysed += 1
-            events = self.analyzer.update(dets, frame.timestamp)
-            annotated = self._annotate(frame.image, dets, rejected)
+            events = self.analyzer.update(dets, frame.timestamp, degraded=bool(self.scene and self.scene.degraded))
+            annotated = self._annotate(image, dets, rejected)
             ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
             if ok:
                 with self._jpeg_lock:
@@ -223,6 +289,8 @@ class CameraPipeline:
             cv2.putText(out, text, (p1[0] + 3, max(14, p1[1] - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45 * scale,
                         (200, 200, 200), 1)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S") + f"  {self.cfg.name}"
+        if self.scene is not None and self.scene.degraded:
+            stamp += f"  [{self.scene.kind}]"
         cv2.putText(out, stamp, (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * scale, (255, 255, 255), 2)
         return out
 
@@ -252,10 +320,32 @@ class AgriShield:
             )
         cache_dir = f"{cfg.storage.data_dir}/models"
         factory = detector_factory or (lambda: Detector(cfg.detector, cfg.watch, cache_dir))
-        self.pipelines = [CameraPipeline(self, c, factory) for c in cfg.cameras if c.enabled]
+        self.pipelines = []
+        for c in cfg.cameras:
+            if not c.enabled:
+                continue
+            p = CameraPipeline(self, c, factory)
+            p.detector_factory = self._factory_for(p, factory, cache_dir, custom=detector_factory is not None)
+            self.pipelines.append(p)
         self._mission_track: tuple[str, int] | None = None
         self._last_alert: dict[tuple, float] = {}
         self._lock = threading.Lock()
+        self.wall = VirtualWall(cfg.wall, cfg.safety.boundary)
+        self.weather = WeatherGate(cfg.weather)
+        self.dataset = DatasetRecorder(f"{cfg.storage.data_dir}/dataset")
+        self.verifications: list[Verification] = []
+        self._verify_ids = itertools.count(1)
+        self._stop = threading.Event()
+
+    def _factory_for(self, p: "CameraPipeline", default: DetectorFactory, cache_dir: str, custom: bool):
+        c = p.cfg
+        if c.model:
+            det_cfg = dataclasses.replace(self.cfg.detector, model=c.model)
+            return lambda: Detector(det_cfg, self.cfg.watch, cache_dir)
+        if c.kind == "thermal" and not custom:
+            hog = hog_label(self.cfg.watch) or "wild boar"
+            return lambda: ThermalBlobDetector(self.cfg.thermal, hog, metres_per_px=p.metres_per_px)
+        return default
 
     # ── Setup ─────────────────────────────────────────────────────────────────
 
@@ -289,11 +379,15 @@ class AgriShield:
             self.failsafe.start()
         for p in self.pipelines:
             p.start()
+        self.weather.start()
+        threading.Thread(target=self._weather_loop, name="weather-gate", daemon=True).start()
         self.store.add("system", "تم تشغيل النظام", cameras=[p.cfg.name for p in self.pipelines],
                        drone=self.cfg.drone.type)
         log.info("AgriShield running with %d camera(s), drone: %s", len(self.pipelines), self.cfg.drone.type)
 
     def stop(self) -> None:
+        self._stop.set()
+        self.weather.stop()
         if self.missions:
             self.missions.stop()
         if self.failsafe is not None:
@@ -309,7 +403,21 @@ class AgriShield:
     # ── Detection callbacks ───────────────────────────────────────────────────
 
     def on_detections(self, cam: CameraPipeline, dets: list[Detection]) -> None:
-        """Feed fresh positions of the object under investigation to the drone."""
+        """Virtual wall, drone-camera verification, and fresh positions of the
+        object under investigation for the drone."""
+        now = time.time()
+        if cam.cfg.mount == "drone":
+            self._check_verifications(cam, dets)
+        elif self.wall.active:
+            for d in dets:
+                tr = cam.analyzer.tracks.get(d.track_id) if d.track_id is not None else None
+                if tr is None or not tr.confirmed:
+                    continue
+                loc = cam.locate(d)
+                if loc is None or loc[2] <= 0:
+                    continue
+                for ev in self.wall.update((cam.cfg.name, d.track_id), d.label, loc[0], loc[1], now):
+                    self._on_wall(cam, d, ev)
         with self._lock:
             key = self._mission_track
         if key is None or key[0] != cam.cfg.name or self.missions is None:
@@ -333,13 +441,29 @@ class AgriShield:
 
     def on_threat(self, cam: CameraPipeline, ev: ThreatEvent, image: np.ndarray) -> None:
         base = dict(camera=cam.cfg.name, label=ev.label, name=ev.display, track_id=ev.track_id,
-                    confidence=round(ev.confidence, 3), approaching=ev.approaching)
+                    confidence=round(ev.confidence, 3), approaching=ev.approaching,
+                    scene=cam.scene.kind if cam.scene else None)
+        if cam.cfg.mount == "drone" and ev.kind in ("dispatch", "verify"):
+            return   # the drone camera is already there: its sightings confirm (see _check_verifications)
+        if ev.kind == "sighting":
+            raw = cam.reader.latest()   # un-annotated frame for training
+            if raw is not None:
+                self.dataset.save(raw.image, cam.last_detections, tag="sighting",
+                                  scene=cam.scene.kind if cam.scene else "day", camera=cam.cfg.name)
         loc = cam.locate(ev.detection)
         if loc:
             base.update(target_lat=round(loc[0], 7), target_lon=round(loc[1], 7), distance_m=round(loc[2], 1))
         dist_txt = f" على بعد ~{loc[2]:.0f} م" if loc and loc[2] > 0 else ""
         interval = self.cfg.threat.alert_interval_s
 
+        if ev.kind == "verify":
+            if loc is None:
+                return
+            self._verify(cam, ev.label, ev.display, loc, ev.reason, image)
+            return
+        wc = self.watch.get(ev.label)
+        if ev.kind == "dispatch" and wc is not None and wc.response == "intruder":
+            self._intruder_alert(cam, ev.display, loc, image, base)
         if ev.kind in ("sighting", "approaching"):
             if self._throttled((cam.cfg.name, ev.kind, ev.label), interval):
                 return
@@ -347,6 +471,8 @@ class AgriShield:
             what = f"{count} × {ev.display}" if count > 1 else ev.display
             if ev.kind == "sighting":
                 msg = f"رصد {what} (ثقة {ev.confidence:.0%}){dist_txt} - {cam.cfg.name}"
+                if cam.scene is not None and cam.scene.degraded:
+                    msg += f" [{SCENE_AR.get(cam.scene.kind, cam.scene.kind)}]"
             else:
                 msg = f"⚠️ {what} يقترب{dist_txt} - {cam.cfg.name}"
             self.notifier.send(self.store.add(ev.kind, msg, image=image, count=count, **base))
@@ -365,6 +491,12 @@ class AgriShield:
             return
         target = MissionTarget(loc[0], loc[1], f"{ev.display} #{ev.track_id}", cam.cfg.name,
                                confidence=ev.confidence)
+        verdict = self._weather_verdict()
+        if not verdict.can_launch:
+            if not self._throttled(("weather", cam.cfg.name), 900):
+                msg = f"⛈️ الدرون لم يُرسل بسبب الطقس ({'; '.join(verdict.reasons)}). الكاميرات تواصل المراقبة - {ev.display}"
+                self.notifier.send(self.store.add("dispatch_refused", msg, image=image, reason="weather", **base))
+            return
         ok, reason, mission = self.missions.request(target)
         if ok:
             with self._lock:
@@ -388,6 +520,7 @@ class AgriShield:
         if m.state in ("completed", "cancelled", "failed"):
             with self._lock:
                 self._mission_track = None
+            self._close_verification(m)
         text = MISSION_STATE_AR.get(m.state, m.state)
         msg = f"مهمة #{m.id}: {text}" + (f" ({m.reason})" if m.reason else "")
         ev = self.store.add("mission", msg, mission_id=m.id, state=m.state, reason=m.reason)
@@ -398,6 +531,164 @@ class AgriShield:
         ev = self.store.add("failsafe", f"⚠️ {e.reason}", failsafe=e.kind, action=e.action)
         if e.kind != "link_restored":
             self.notifier.send(ev)
+
+    # ── Virtual wall, verification, intruders, weather ────────────────────────
+
+    def _on_wall(self, cam: CameraPipeline, d: Detection, ev: WallEvent) -> None:
+        wc = self.watch.get(ev.label)
+        display = wc.display if wc else ev.label
+        tr = cam.analyzer.tracks.get(d.track_id)
+        image = cam.reader.latest().image if cam.reader.latest() else None
+        base = dict(camera=cam.cfg.name, label=ev.label, name=display, track_id=d.track_id,
+                    target_lat=round(ev.lat, 7), target_lon=round(ev.lon, 7), edge_m=round(ev.edge_m, 1))
+        if ev.kind == "at_wall":
+            if wc is not None and (wc.dispatch or wc.verify) and not self._throttled(("at_wall", ev.label), 300):
+                self.store.add("at_wall", f"{display} عند الجدار الافتراضي - {cam.cfg.name}", **base)
+            return
+        # breach
+        msg = f"🚧 {display} عبر الجدار الافتراضي ودخل المزرعة ({ev.edge_m:.0f} م للداخل) - {cam.cfg.name}"
+        self.notifier.send(self.store.add("breach", msg, image=image, **base))
+        if wc is None or wc.exclude:
+            return
+        if wc.response == "intruder":
+            self._intruder_alert(cam, display, (ev.lat, ev.lon, 0.0), image, base)
+        # Anything uncertain that got in, or a dispatch class not yet sent for: a drone goes to look.
+        uncertain = wc.verify or (tr is not None and not tr.dispatch_requested)
+        if uncertain and (tr is None or not tr.verify_requested):
+            if tr is not None:
+                tr.verify_requested = True
+            self._verify(cam, ev.label, display, (ev.lat, ev.lon, 0.0), "crossed the virtual wall", image)
+
+    def _intruder_alert(self, cam: CameraPipeline, display: str, loc, image, base: dict) -> None:
+        if self._throttled(("intruder", cam.cfg.name), 300):
+            return
+        where = f" عند {loc[0]:.5f}, {loc[1]:.5f}" if loc else ""
+        phone = self.cfg.notify.police_phone
+        msg = (f"🚨 دخيل محتمل: {display}{where} - {cam.cfg.name}. الصورة محفوظة كدليل."
+               f" للاتصال بالشرطة: {phone} (النظام لا يتصل بالشرطة تلقائياً)")
+        self.notifier.send(self.store.add("intruder", msg, image=image, police_phone=phone, **base))
+
+    def _verify(self, cam: CameraPipeline, label: str, display: str, loc, reason: str, image) -> None:
+        """Camera -> drone handoff: send the drone to look at something the camera could not confirm."""
+        base = dict(camera=cam.cfg.name, label=label, name=display, target_lat=round(loc[0], 7),
+                    target_lon=round(loc[1], 7), reason=reason)
+        if self.missions is None:
+            if not self._throttled(("verify_nodrone", cam.cfg.name), 600):
+                self.notifier.send(self.store.add(
+                    "verify_refused", f"❓ {display} غير مؤكد ({reason}) - لا يوجد درون للتحقق - {cam.cfg.name}",
+                    image=image, **base))
+            return
+        verdict = self._weather_verdict()
+        if not verdict.can_launch:
+            if not self._throttled(("verify_weather", cam.cfg.name), 900):
+                self.notifier.send(self.store.add(
+                    "verify_refused", f"❓ {display} غير مؤكد ({reason}) - الدرون لا يطير بسبب الطقس:"
+                    f" {'; '.join(verdict.reasons)} - {cam.cfg.name}", image=image, **base))
+            return
+        v = Verification(next(self._verify_ids), cam.cfg.name, label, display, loc[0], loc[1], reason,
+                         image=None if image is None else image.copy())
+        ok, why, mission = self.missions.request(
+            MissionTarget(loc[0], loc[1], f"تحقق: {display}", cam.cfg.name, event_id=f"verify:{v.id}"))
+        if not ok:
+            v.state = "failed"
+            if not self._throttled(("verify_refused", re.sub(r"\d+", "#", why)), 300):
+                self.store.add("verify_refused", f"لم يُرسل الدرون للتحقق من {display}: {why}", **base)
+            return
+        v.mission_id = mission.id
+        with self._lock:
+            self.verifications.append(v)
+            self.verifications = self.verifications[-50:]
+        msg = f"📷➜🚁 الكاميرا رأت {display} ولم تتأكد ({reason}): أُرسل الدرون للتحقق - {cam.cfg.name}"
+        self.notifier.send(self.store.add("verify", msg, image=image, verification=v.id, mission_id=mission.id, **base))
+
+    def _drone_cameras(self) -> list[CameraPipeline]:
+        return [p for p in self.pipelines if p.cfg.mount == "drone"]
+
+    def _check_verifications(self, cam: CameraPipeline, dets: list[Detection]) -> None:
+        with self._lock:
+            pending = [v for v in self.verifications if v.state == "pending"]
+        if not pending:
+            return
+        for d in dets:
+            wc = self.watch.get(d.label)
+            if wc is None or wc.exclude or not (wc.dispatch or wc.response):
+                continue
+            if wc.dispatch and d.confidence < self.cfg.safety.min_dispatch_conf:
+                continue
+            if not wc.dispatch and d.label == "animal":
+                continue   # the drone also cannot name it: keep looking
+            loc = cam.locate(d)
+            if loc is None:
+                continue
+            for v in pending:
+                if haversine_m(v.lat, v.lon, loc[0], loc[1]) <= VERIFY_RADIUS_M:
+                    self._confirm(v, cam, d, loc)
+                    return
+
+    def _confirm(self, v: Verification, cam: CameraPipeline, d: Detection, loc) -> None:
+        wc = self.watch.get(d.label)
+        display = wc.display if wc else d.label
+        v.state, v.result_label = "confirmed", d.label
+        latest = cam.reader.latest()
+        image = latest.image if latest else None
+        response = wc.response if wc else ""
+        msg = f"✅ الدرون أكّد: {display} ({d.confidence:.0%}) - الإجراء: {RESPONSE_AR.get(response, 'تنبيه')}"
+        self.notifier.send(self.store.add("verify_result", msg, image=image, verification=v.id, result="confirmed",
+                                          label=d.label, target_lat=round(loc[0], 7), target_lon=round(loc[1], 7)))
+        if image is not None:
+            self.dataset.save(image, [d], tag="drone_confirmed", scene=d.scene or "day", camera=cam.cfg.name)
+        if response == "intruder":
+            self._intruder_alert(cam, display, loc, image, dict(camera=cam.cfg.name, label=d.label, name=display))
+        if self.missions is not None:
+            self.missions.update_target(loc[0], loc[1])   # keep watching / pushing from overhead
+
+    def _close_verification(self, m: Mission) -> None:
+        eid = m.target.event_id or ""
+        if not eid.startswith("verify:"):
+            return
+        vid = int(eid.split(":", 1)[1])
+        with self._lock:
+            v = next((x for x in self.verifications if x.id == vid), None)
+        if v is None or v.state != "pending":
+            return
+        if m.state == "completed" and self._drone_cameras():
+            v.state = "not_confirmed"
+            msg = f"❎ الدرون لم يجد {v.display} عند الموقع: إنذار كاذب على الأغلب - {v.camera}"
+            if v.image is not None:
+                # A false alarm is the most useful training example there is.
+                self.dataset.save(v.image, [], tag="false_alarm", scene="unknown", camera=v.camera)
+        elif m.state == "completed":
+            v.state = "unverified"
+            msg = (f"الدرون وصل إلى موقع {v.display} وعاد. لا توجد كاميرا درون مربوطة بالنظام"
+                   f" (cameras[].mount: drone)، راجع فيديو الدرون - {v.camera}")
+        else:
+            v.state = "failed"
+            msg = f"لم يكتمل التحقق من {v.display}: {m.reason}"
+        self.notifier.send(self.store.add("verify_result", msg, verification=v.id, result=v.state))
+
+    def _weather_verdict(self):
+        if self.vehicle is not None:
+            self.weather.report_telemetry("drone", self.vehicle.telemetry())
+        return self.weather.evaluate()
+
+    def _weather_loop(self) -> None:
+        last = None
+        while not self._stop.wait(5.0):
+            try:
+                v = self._weather_verdict()
+            except Exception:
+                log.exception("weather gate failed")
+                continue
+            if v.state != last and last is not None:
+                kind = "weather"
+                msg = {"ok": "☀️ الطقس مناسب للطيران من جديد", "caution": "الطقس: حذر - " + "; ".join(v.reasons)}.get(
+                    v.state, "⛈️ منع الطيران بسبب الطقس: " + "; ".join(v.reasons))
+                self.notifier.send(self.store.add(kind, msg, state=v.state, reasons=v.reasons))
+            last = v.state
+            if v.must_recall and self.missions is not None and self.missions.busy:
+                if self.missions.recall():
+                    self.notifier.send(self.store.add("failsafe", "⛈️ إرجاع الدرون فوراً بسبب الطقس: "
+                                                      + "; ".join(v.reasons), failsafe="weather", action="rtl"))
 
     # ── Manual control (dashboard) ────────────────────────────────────────────
 
@@ -436,4 +727,7 @@ class AgriShield:
             "missions": self.missions.status() if self.missions else None,
             "failsafe": self.failsafe.status() if self.failsafe else None,
             "notify": self.notifier.enabled,
+            "wall": self.wall.status(),
+            "weather": self.weather.status(),
+            "verifications": [v.to_dict() for v in self.verifications[-10:]],
         }

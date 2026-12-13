@@ -41,6 +41,20 @@ class DroneSpec:
 
 
 @dataclass
+class PatrolConfig:
+    # "sectors": the original continuous sector duty with battery handover.
+    # "perimeter": scheduled wall patrols that return to the pad to charge.
+    mode: str = "sectors"
+    interval_min: float = 30.0       # start a patrol at least this often
+    drones_per_patrol: int = 0       # 0 = as many as max_drones (4 = full wall in one go)
+    passes: int = 1                  # sweeps of each arc per sortie
+    inset_m: float = 20.0            # fly this far inside the fence line
+    alt_m: float | None = None       # default: spec.patrol_alt_m
+    verify_alt_m: float = 25.0       # height for a verify look (lower = better detail)
+    verify_hold_s: float = 60.0      # time over the spot before resuming / going home
+
+
+@dataclass
 class FleetConfig:
     # Farm boundary as [[lat, lon], ...] in order around the farm.
     boundary: list[list[float]] = field(default_factory=list)
@@ -66,6 +80,7 @@ class FleetConfig:
     tick_s: float = 0.5
     spec: DroneSpec = field(default_factory=DroneSpec)
     herding: "HerdingConfig" = field(default_factory=lambda: HerdingConfig())
+    patrol: PatrolConfig = field(default_factory=PatrolConfig)
 
     def boundary_latlon(self) -> list[tuple[float, float]]:
         return [(float(p[0]), float(p[1])) for p in self.boundary]
@@ -104,6 +119,8 @@ def _build(cls, data: Any, path: str):
             kwargs[k] = _build(DroneSpec, v, f"{path}.spec")
         elif k == "herding":
             kwargs[k] = _build(HerdingConfig, v, f"{path}.herding")
+        elif k == "patrol":
+            kwargs[k] = _build(PatrolConfig, v, f"{path}.patrol")
         else:
             kwargs[k] = v
     return cls(**kwargs)
@@ -119,4 +136,8 @@ def load_fleet_config(data: dict | None) -> FleetConfig:
         raise FleetConfigError("fleet.coverage_mode must be 'continuous' or 'max_response'")
     if not 1 <= cfg.max_drones <= 4:
         raise FleetConfigError("fleet.max_drones must be 1-4")
+    if cfg.patrol.mode not in ("sectors", "perimeter"):
+        raise FleetConfigError("fleet.patrol.mode must be 'sectors' or 'perimeter'")
+    if not 1.0 <= cfg.patrol.interval_min <= 240.0:
+        raise FleetConfigError("fleet.patrol.interval_min must be 1-240")
     return cfg

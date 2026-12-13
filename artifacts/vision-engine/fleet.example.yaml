@@ -39,3 +39,16 @@ fleet:
     herd_alt_m: 18         # GUESS, no obstacle avoidance yet: check tree height
     exit_margin_m: 60
     max_herd_s: 600
+  # Patrol mode. "sectors": drones hold sectors around the clock with battery
+  # handover. "perimeter": the virtual-wall patrol: every interval_min a patrol
+  # launches, each drone sweeps one arc of the fence line, then flies home to
+  # charge. The demo prints whether your drone count can hold the interval.
+  patrol:
+    mode: perimeter
+    interval_min: 30         # 30 or less
+    drones_per_patrol: 4     # 4 arcs = a full wall each round
+    passes: 1
+    inset_m: 20              # fly this far inside the fence
+    verify_alt_m: 25         # lower look when a camera asks a drone to verify
+    verify_hold_s: 60
+

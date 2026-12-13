@@ -191,7 +191,7 @@ class FleetSim:
     """Coordinator + N stepped drones + optional herd, advanced in lockstep."""
 
     def __init__(self, cfg: FleetConfig, n_drones: int, *, battery_pct: list[float] | None = None,
-                 ambient_c: float = 30.0):
+                 ambient_c: float = 30.0, weather=None):
         from .sectors import plan_fleet
         plan = plan_fleet(cfg, available=n_drones)
         self.cfg = cfg
@@ -202,7 +202,7 @@ class FleetSim:
                                            wind_from_deg=cfg.wind_from_deg, name=f"D{i + 1}")
             for i in range(n_drones)
         }
-        self.coord = FleetCoordinator(dict(self.vehicles), cfg)
+        self.coord = FleetCoordinator(dict(self.vehicles), cfg, weather=weather)
         self.t = 0.0
         self.herd: SimHerd | None = None
         self.coord.start(self.t)
