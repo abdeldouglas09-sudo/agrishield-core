@@ -15,6 +15,7 @@ from .camera import CameraReader
 from .config import AppConfig, CameraConfig
 from .detector import Detection, Detector
 from .events import EventStore, Notifier
+from .failsafe import FailsafeEvent, FailsafeMonitor
 from .geo import object_height_m, project_to_ground
 from .mission import Mission, MissionRunner, MissionTarget
 from .threat import ThreatAnalyzer, ThreatEvent
@@ -242,8 +243,13 @@ class AgriShield:
         self.notifier = Notifier(cfg.notify, self.store)
         self.vehicle = vehicle if vehicle is not None else self._build_vehicle()
         self.missions: MissionRunner | None = None
+        self.failsafe: FailsafeMonitor | None = None
         if self.vehicle is not None:
             self.missions = MissionRunner(self.vehicle, cfg.drone, cfg.safety, self._on_mission, time_scale)
+            self.failsafe = FailsafeMonitor(
+                self.vehicle, cfg.safety, cfg.drone.cruise_speed_ms, self._on_failsafe,
+                mission_active=lambda: bool(self.missions and self.missions.busy), time_scale=time_scale,
+            )
         cache_dir = f"{cfg.storage.data_dir}/models"
         factory = detector_factory or (lambda: Detector(cfg.detector, cfg.watch, cache_dir))
         self.pipelines = [CameraPipeline(self, c, factory) for c in cfg.cameras if c.enabled]
@@ -278,6 +284,8 @@ class AgriShield:
     def start(self) -> None:
         if self.vehicle is not None:
             self.vehicle.start()
+        if self.failsafe is not None:
+            self.failsafe.start()
         for p in self.pipelines:
             p.start()
         self.store.add("system", "تم تشغيل النظام", cameras=[p.cfg.name for p in self.pipelines],
@@ -287,6 +295,8 @@ class AgriShield:
     def stop(self) -> None:
         if self.missions:
             self.missions.stop()
+        if self.failsafe is not None:
+            self.failsafe.stop()
         for p in self.pipelines:
             p.stop()
         if self.vehicle is not None:
@@ -383,6 +393,11 @@ class AgriShield:
         if m.state in ("on_station", "completed", "cancelled", "failed"):
             self.notifier.send(ev)
 
+    def _on_failsafe(self, e: FailsafeEvent) -> None:
+        ev = self.store.add("failsafe", f"⚠️ {e.reason}", failsafe=e.kind, action=e.action)
+        if e.kind != "link_restored":
+            self.notifier.send(ev)
+
     # ── Manual control (dashboard) ────────────────────────────────────────────
 
     def manual_dispatch(self, camera: str) -> tuple[bool, str]:
@@ -418,5 +433,6 @@ class AgriShield:
             "cameras": [p.status() for p in self.pipelines],
             "drone": drone,
             "missions": self.missions.status() if self.missions else None,
+            "failsafe": self.failsafe.status() if self.failsafe else None,
             "notify": self.notifier.enabled,
         }

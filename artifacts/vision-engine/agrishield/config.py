@@ -188,6 +188,18 @@ class SafetyConfig:
     max_mission_s: float = 600.0       # return home after this long no matter what
     cooldown_s: float = 120.0          # minimum time between two automatic dispatches
     min_dispatch_conf: float = 0.5     # minimum detection confidence that may launch the drone
+    # Failsafes (see failsafe.py). GUESS: defaults sized for a ~25 min quad; tune after test flights.
+    land_battery_pct: float = 15.0     # land in place at or below this
+    return_reserve_pct: float = 8.0    # battery kept on top of the computed need to fly home
+    wind_margin: float = 0.3           # +30% energy on the way home for headwind
+    fallback_drain_pct_per_min: float = 4.0  # used until the real drain has been measured in flight
+    max_alt_m: float = 120.0           # above home (120 m ~ 400 ft, FAA Part 107)
+    fence_margin_m: float = 50.0       # in flight, RTL beyond max_distance_m + this
+    # Farm boundary as [[lat, lon], ...] (3+ points). Targets / flight more than
+    # boundary_margin_m outside it are refused / sent home. Empty = no boundary.
+    boundary: list[list[float]] = field(default_factory=list)
+    boundary_margin_m: float = 150.0   # hogs are pushed outward, so allow some flight past the fence
+    link_loss_s: float = 10.0          # link counted as lost after this many seconds without heartbeat
 
 
 @dataclass
@@ -275,6 +287,7 @@ def _convert(hint: Any, value: Any, path: str) -> Any:
     hint_s = hint if isinstance(hint, str) else getattr(hint, "__name__", str(hint))
     if value is None:
         return None
+    hint_s = hint_s.replace(" | None", "")
     if hint_s.startswith("list["):
         inner = hint_s[5:-1]
         if not isinstance(value, list):
@@ -366,5 +379,10 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         raise ConfigError("watch: every class is `exclude: true`, nothing would ever alert")
     if cfg.safety.rtl_battery_pct >= cfg.safety.min_battery_pct:
         raise ConfigError("safety.rtl_battery_pct must be lower than safety.min_battery_pct")
+    if not cfg.safety.land_battery_pct < cfg.safety.rtl_battery_pct:
+        raise ConfigError("safety.land_battery_pct must be lower than safety.rtl_battery_pct")
+    if cfg.safety.boundary:
+        if len(cfg.safety.boundary) < 3 or any(len(p) != 2 for p in cfg.safety.boundary):
+            raise ConfigError("safety.boundary: give at least 3 points, each [lat, lon]")
     if cfg.detector.analysis_fps <= 0:
         raise ConfigError("detector.analysis_fps must be > 0")

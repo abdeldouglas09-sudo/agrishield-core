@@ -107,6 +107,21 @@ safety:
   max_mission_s: 600
   cooldown_s: 120               # minimum seconds between automatic launches
   min_dispatch_conf: 0.5        # confidence needed to launch the drone
+  # Failsafes. ArduPilot's own BATT_FS_*, FS_GCS_ENABLE and FENCE_* must ALSO be set on the drone.
+  land_battery_pct: 15          # land where it is at or below this
+  return_reserve_pct: 8         # extra battery kept on top of what the trip home needs
+  wind_margin: 0.3              # +30% energy on the way home for headwind
+  fallback_drain_pct_per_min: 4 # until the real drain is measured in flight
+  max_alt_m: 120                # max height above home (FAA Part 107: 400 ft)
+  fence_margin_m: 50            # in flight, come home beyond max_distance_m + this
+  link_loss_s: 10               # seconds without heartbeat before the link counts as lost
+  # Farm boundary, at least 3 [lat, lon] points. Leave empty for none.
+  boundary: []
+  #  - [31.9510, 35.9280]
+  #  - [31.9510, 35.9350]
+  #  - [31.9460, 35.9350]
+  #  - [31.9460, 35.9280]
+  boundary_margin_m: 150        # allowed flight outside the boundary (pushing hogs out)
 
 notify:
   telegram:

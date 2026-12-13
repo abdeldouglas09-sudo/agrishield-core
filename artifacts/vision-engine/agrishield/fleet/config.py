@@ -1,0 +1,122 @@
+"""Fleet settings (the `fleet:` YAML section).
+
+Kept separate from agrishield/config.py so the single-drone system keeps
+working unchanged. Numbers marked GUESS have not been measured on real
+hardware yet and must be tuned during field testing.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass, field
+from typing import Any
+
+
+class FleetConfigError(ValueError):
+    pass
+
+
+@dataclass
+class DroneSpec:
+    """Performance of one airframe + battery. All GUESS values for a ~5 kg
+    custom quad on 6S Li-ion; replace with logged flight data."""
+
+    cruise_speed_ms: float = 10.0          # GUESS
+    patrol_alt_m: float = 40.0             # above trees/foliage on most Texas ranches; GUESS
+    endurance_min: float = 30.0            # full battery to 0 % at cruise, no wind; GUESS
+    reserve_pct: float = 15.0              # never land with less than this
+    climb_ms: float = 3.0
+    descend_ms: float = 1.5                # ArduCopter LAND_SPEED_HIGH/WPNAV_SPEED_DN typical
+    # Extra battery use per m/s of headwind, as a fraction of the no-wind rate. GUESS.
+    wind_drain_per_ms: float = 0.03
+    # Battery temperature limits (Li-ion / LiPo). Texas summer ground temps
+    # can push packs past 50 C on the charger.
+    max_launch_temp_c: float = 50.0
+    max_flight_temp_c: float = 60.0
+    min_launch_temp_c: float = 5.0
+    hot_derate_start_c: float = 40.0       # capacity derating starts here; GUESS
+    hot_derate_per_c: float = 0.01         # 1 % less usable capacity per C above; GUESS
+    charge_pct_per_min: float = 2.0        # charger / swap rate on the ground; GUESS
+    launch_min_pct: float = 90.0           # ready-for-duty threshold
+
+
+@dataclass
+class FleetConfig:
+    # Farm boundary as [[lat, lon], ...] in order around the farm.
+    boundary: list[list[float]] = field(default_factory=list)
+    # Optional protected zones (crops, buildings) as lists of [lat, lon].
+    protected_zones: list[list[list[float]]] = field(default_factory=list)
+    # Launch / charging pad. Defaults to the boundary centroid.
+    home_lat: float | None = None
+    home_lon: float | None = None
+    max_drones: int = 4                    # drones available on this farm (1-4 active)
+    target_response_s: float = 120.0       # worst-case time from alert to drone over target
+    # 4-drone split: "quadrants" (NE/SE/SW/NW, cut along the N-S and E-W axes;
+    # ~30 % faster worst-case response on square farms) or "compass"
+    # (North/East/South/West wedges, each touching the farm centre).
+    four_sector_layout: str = "quadrants"
+    # "continuous": only as many drones on duty as the spares can keep relieving.
+    # "max_response": up to 4 on duty for speed, accepting recharge gaps.
+    coverage_mode: str = "continuous"
+    # Seconds the relief drone and the outgoing drone must both be on station.
+    handover_overlap_s: float = 30.0
+    wind_speed_ms: float = 0.0             # used when telemetry has no wind estimate
+    wind_from_deg: float = 0.0             # meteorological: direction wind blows FROM
+    link_loss_s: float = 10.0
+    tick_s: float = 0.5
+    spec: DroneSpec = field(default_factory=DroneSpec)
+    herding: "HerdingConfig" = field(default_factory=lambda: HerdingConfig())
+
+    def boundary_latlon(self) -> list[tuple[float, float]]:
+        return [(float(p[0]), float(p[1])) for p in self.boundary]
+
+
+@dataclass
+class HerdingConfig:
+    """Formation around the hogs. All GUESS: there is no published data on
+    how close a drone must be to move a sounder of feral hogs; start high and
+    come down during field trials."""
+
+    standoff_m: float = 25.0           # driver distance behind the herd
+    flank_angle_deg: float = 65.0      # flankers sit this far either side of the push axis
+    flank_standoff_m: float = 30.0
+    # Low enough to be heard and seen, high enough to clear mesquite and live
+    # oak (often 8-12 m). There is no terrain/obstacle avoidance yet. GUESS.
+    herd_alt_m: float = 18.0
+    max_push_deviation_deg: float = 60.0  # how far off "straight away from the crops" the push may aim
+    exit_margin_m: float = 60.0        # push this far beyond the boundary before stopping
+    max_herd_s: float = 600.0
+    lost_after_s: float = 45.0         # stop if the herd has not been seen for this long
+
+
+def _build(cls, data: Any, path: str):
+    if data is None:
+        return cls()
+    if not isinstance(data, dict):
+        raise FleetConfigError(f"{path}: expected a mapping")
+    names = {f.name: f for f in dataclasses.fields(cls)}
+    unknown = set(data) - set(names)
+    if unknown:
+        raise FleetConfigError(f"{path}: unknown key(s) {sorted(unknown)}")
+    kwargs = {}
+    for k, v in data.items():
+        if k == "spec":
+            kwargs[k] = _build(DroneSpec, v, f"{path}.spec")
+        elif k == "herding":
+            kwargs[k] = _build(HerdingConfig, v, f"{path}.herding")
+        else:
+            kwargs[k] = v
+    return cls(**kwargs)
+
+
+def load_fleet_config(data: dict | None) -> FleetConfig:
+    cfg = _build(FleetConfig, data or {}, "fleet")
+    if cfg.boundary and len(cfg.boundary) < 3:
+        raise FleetConfigError("fleet.boundary needs at least 3 points")
+    if cfg.four_sector_layout not in ("quadrants", "compass"):
+        raise FleetConfigError("fleet.four_sector_layout must be 'quadrants' or 'compass'")
+    if cfg.coverage_mode not in ("continuous", "max_response"):
+        raise FleetConfigError("fleet.coverage_mode must be 'continuous' or 'max_response'")
+    if not 1 <= cfg.max_drones <= 4:
+        raise FleetConfigError("fleet.max_drones must be 1-4")
+    return cfg
