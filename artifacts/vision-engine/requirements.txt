@@ -1,0 +1,12 @@
+# AgriShield vision engine. Install with:  pip install -r requirements.txt
+ultralytics>=8.3.150
+lap>=0.5.12
+opencv-python-headless>=4.10
+numpy>=1.26
+pymavlink>=2.4.41
+fastapi>=0.115
+uvicorn>=0.30
+pyyaml>=6.0
+requests>=2.32
+# Only for YOLO-World models (*world*.pt). YOLOE (the default) does not need it:
+# clip @ git+https://github.com/ultralytics/CLIP.git

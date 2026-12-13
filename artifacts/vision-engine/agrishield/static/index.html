@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgriShield - لوحة المراقبة</title>
+<style>
+  :root { --bg:#0f1412; --panel:#18201c; --line:#26312b; --text:#e6ece8; --muted:#8b9a91;
+          --ok:#3ecf8e; --warn:#f5a623; --bad:#ef4444; --accent:#4fa3ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,"Segoe UI",Tahoma,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; }
+  header .sub { color:var(--muted); font-size:13px; }
+  main { display:grid; grid-template-columns: 1fr 360px; gap:16px; padding:16px 20px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .panel h2 { font-size:15px; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .cams { display:grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap:16px; }
+  .cam img { width:100%; aspect-ratio:16/9; object-fit:contain; background:#000; border-radius:6px; display:block; }
+  .meta { color:var(--muted); font-size:12px; margin-top:6px; display:flex; flex-wrap:wrap; gap:10px; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; background:var(--line); }
+  .pill.ok { background:rgba(62,207,142,.15); color:var(--ok); }
+  .pill.bad { background:rgba(239,68,68,.15); color:var(--bad); }
+  .pill.warn { background:rgba(245,166,35,.15); color:var(--warn); }
+  .objs { margin-top:6px; display:flex; flex-wrap:wrap; gap:6px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td { padding:4px 0; border-bottom:1px solid var(--line); }
+  td:first-child { color:var(--muted); width:45%; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:6px 12px; cursor:pointer; font:inherit; font-size:13px; }
+  button.danger { background:var(--bad); }
+  button:disabled { opacity:.4; cursor:default; }
+  .events { max-height: 60vh; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+  .ev { display:flex; gap:8px; align-items:flex-start; font-size:13px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+  .ev img { width:96px; border-radius:4px; cursor:pointer; flex-shrink:0; }
+  .ev .t { color:var(--muted); font-size:11px; }
+  .ev.dispatch .m, .ev.approaching .m { color:var(--warn); font-weight:600; }
+  .ev.dispatch_refused .m { color:var(--bad); }
+  .side { display:flex; flex-direction:column; gap:16px; }
+  .mission { font-size:14px; }
+  .mission .state { font-size:16px; font-weight:600; margin-bottom:6px; }
+  #lightbox { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; }
+  #lightbox img { max-width:95vw; max-height:95vh; }
+  .toast { position:fixed; bottom:20px; left:20px; background:var(--panel); border:1px solid var(--line); padding:10px 14px; border-radius:8px; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>🛡️ AgriShield</h1><div class="sub">كاميرات ← تحليل بالذكاء الاصطناعي ← درون</div></div>
+  <div id="uptime" class="sub"></div>
+</header>
+<main>
+  <section class="cams" id="cams"></section>
+  <aside class="side">
+    <div class="panel">
+      <h2>🚁 الدرون <span id="drone-link" class="pill">—</span></h2>
+      <table id="drone"></table>
+    </div>
+    <div class="panel mission">
+      <h2>المهمة الحالية <button id="recall" class="danger" disabled>إرجاع الدرون</button></h2>
+      <div id="mission">لا توجد مهمة</div>
+    </div>
+    <div class="panel">
+      <h2>الأحداث</h2>
+      <div class="events" id="events"></div>
+    </div>
+  </aside>
+</main>
+<div id="lightbox"><img alt=""></div>
+<div class="toast" id="toast"></div>
+<script>
+const STATES = { launching:"يقلع", transit:"في الطريق إلى الهدف", on_station:"فوق الهدف ويراقب",
+  returning:"يعود إلى نقطة الإقلاع", completed:"انتهت", cancelled:"أُلغيت", failed:"فشلت" };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let camsBuilt = false;
+
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display = "block"; setTimeout(() => t.style.display = "none", 4000); }
+
+async function post(url) {
+  const r = await fetch(url, { method: "POST" });
+  if (!r.ok) { const b = await r.json().catch(() => ({})); toast("❌ " + (b.detail || r.status)); return false; }
+  return true;
+}
+
+function buildCams(cams) {
+  $("cams").innerHTML = cams.map((c, i) => `
+    <div class="panel cam">
+      <h2><span>📷 ${esc(c.name)}</span>
+        <button onclick="post('/api/cameras/${i}/dispatch').then(ok => ok && toast('تم إرسال الدرون'))">إرسال الدرون إلى هنا</button></h2>
+      <img src="/api/cameras/${i}/stream" alt="">
+      <div class="meta" id="cam-meta-${i}"></div>
+      <div class="objs" id="cam-objs-${i}"></div>
+    </div>`).join("");
+  camsBuilt = true;
+}
+
+function renderStatus(s) {
+  if (!camsBuilt) buildCams(s.cameras);
+  const h = Math.floor(s.uptime_s / 3600), m = Math.floor(s.uptime_s % 3600 / 60);
+  $("uptime").textContent = `يعمل منذ ${h}س ${m}د`;
+  s.cameras.forEach((c, i) => {
+    const meta = $("cam-meta-" + i); if (!meta) return;
+    meta.innerHTML = `
+      <span class="pill ${c.connected ? "ok" : "bad"}">${c.connected ? "متصلة" : "غير متصلة"}</span>
+      <span>كاميرا ${c.fps} fps</span><span>تحليل ${c.analysis_fps} fps</span>
+      ${c.resolution ? `<span>${c.resolution[0]}×${c.resolution[1]}</span>` : ""}
+      ${c.located ? "" : `<span class="pill warn">بدون إحداثيات: لا يمكن إرسال الدرون</span>`}
+      ${c.error ? `<span class="pill bad">${esc(c.error)}</span>` : ""}
+      ${c.detector_error ? `<span class="pill bad">${esc(c.detector_error)}</span>` : ""}`;
+    $("cam-objs-" + i).innerHTML = c.objects.map(o =>
+      `<span class="pill ${o.approaching ? "warn" : ""}">${esc(o.name)} #${o.track_id} · ${Math.round(o.confidence * 100)}%${o.approaching ? " · يقترب" : ""}</span>`).join("");
+  });
+
+  const d = s.drone;
+  if (!d) { $("drone").innerHTML = "<tr><td>الدرون</td><td>غير مفعّل</td></tr>"; $("drone-link").textContent = "off"; }
+  else {
+    $("drone-link").className = "pill " + (d.connected ? "ok" : "bad");
+    $("drone-link").textContent = (d.connected ? "متصل" : "غير متصل") + (d.type === "sim" ? " (محاكاة)" : "");
+    const row = (k, v) => `<tr><td>${k}</td><td>${v}</td></tr>`;
+    $("drone").innerHTML =
+      row("الوضع", esc(d.mode) + (d.armed ? " · <b style='color:var(--warn)'>مسلّح</b>" : "")) +
+      row("الارتفاع", d.rel_alt_m.toFixed(1) + " م") +
+      row("السرعة", d.groundspeed_ms.toFixed(1) + " م/ث") +
+      row("البطارية", d.battery_pct == null ? "—" : Math.round(d.battery_pct) + "%" + (d.voltage_v ? ` (${d.voltage_v.toFixed(1)}V)` : "")) +
+      row("GPS", `fix ${d.gps_fix} · ${d.gps_sats} قمر`) +
+      row("الموقع", d.lat == null ? "—" : `${d.lat.toFixed(6)}, ${d.lon.toFixed(6)}`) +
+      (d.last_message ? row("آخر رسالة", esc(d.last_message)) : "");
+  }
+
+  const ms = s.missions, mm = ms && ms.mission;
+  $("recall").disabled = !mm || mm.state === "returning";
+  if (!ms) $("mission").textContent = "الدرون غير مفعّل";
+  else if (!mm) $("mission").innerHTML = "لا توجد مهمة" + (ms.cooldown_s ? `<div class="sub" style="color:var(--muted)">فترة انتظار: ${ms.cooldown_s} ث</div>` : "");
+  else $("mission").innerHTML = `
+      <div class="state">#${mm.id} · ${STATES[mm.state] || esc(mm.state)}</div>
+      <div>الهدف: ${esc(mm.target.label)} (${esc(mm.target.camera)})</div>
+      ${mm.distance_m != null ? `<div>المسافة إلى الهدف: ${mm.distance_m} م</div>` : ""}
+      ${mm.reason ? `<div style="color:var(--muted)">${esc(mm.reason)}</div>` : ""}`;
+}
+
+function renderEvents(evs) {
+  $("events").innerHTML = evs.map(e => `
+    <div class="ev ${esc(e.kind)}">
+      ${e.snapshot ? `<img src="/snapshots/${esc(e.snapshot)}" onclick="showImg(this.src)" alt="">` : ""}
+      <div><div class="m">${esc(e.message)}</div>
+      <div class="t">${new Date(e.time * 1000).toLocaleString("ar")}</div></div>
+    </div>`).join("") || "<div class='t'>لا توجد أحداث بعد</div>";
+}
+
+function showImg(src) { const lb = $("lightbox"); lb.querySelector("img").src = src; lb.style.display = "flex"; }
+$("lightbox").onclick = () => $("lightbox").style.display = "none";
+$("recall").onclick = () => post("/api/drone/recall").then(ok => ok && toast("تم أمر الدرون بالعودة"));
+
+async function tick() {
+  try { renderStatus(await (await fetch("/api/status")).json()); } catch (e) {}
+}
+async function tickEvents() {
+  try { renderEvents(await (await fetch("/api/events?limit=60")).json()); } catch (e) {}
+}
+tick(); tickEvents();
+setInterval(tick, 1000); setInterval(tickEvents, 2500);
+</script>
+</body>
+</html>

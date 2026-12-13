@@ -1,0 +1,23 @@
+# Run AgriShield on boot (Linux / Raspberry Pi), restarting it if it stops.
+#   sudo cp agrishield.service /etc/systemd/system/
+#   (edit User= and WorkingDirectory= below to match your machine)
+#   sudo systemctl enable --now agrishield
+#   journalctl -u agrishield -f        # live logs
+[Unit]
+Description=AgriShield camera -> AI -> drone
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/agrishield-core/artifacts/vision-engine
+ExecStart=/home/pi/agrishield-core/artifacts/vision-engine/.venv/bin/python -m agrishield --config config.yaml
+Restart=always
+RestartSec=5
+# Uncomment to keep the camera password out of config.yaml:
+# Environment=TAPO_PASSWORD=your-camera-account-password
+# Serial telemetry radios need the dialout group:
+SupplementaryGroups=dialout
+
+[Install]
+WantedBy=multi-user.target

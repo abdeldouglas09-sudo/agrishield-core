@@ -1,0 +1,313 @@
+"""Drone missions: launch, fly to the target, watch it, come home.
+
+    preflight -> launching -> transit -> on_station -> returning -> completed
+                       any step can end in: failed / cancelled (operator recall)
+
+Every step is guarded: low battery, mission time limit, operator recall and
+link loss send the drone home (RTL). If the pilot switches the drone out of
+GUIDED mode, the mission stops commanding it immediately: the pilot always
+wins.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+import threading
+import time
+from collections import deque
+from dataclasses import asdict, dataclass, field
+from typing import Callable
+
+from .config import DroneConfig, SafetyConfig
+from .geo import haversine_m
+from .vehicle import Vehicle
+
+log = logging.getLogger(__name__)
+
+PILOT_MODES = {"STABILIZE", "ACRO", "ALT_HOLD", "LOITER", "POSHOLD", "SPORT", "DRIFT", "MANUAL"}
+GO_HOME_MODE = "RTL"
+GOTO_RESEND_S = 2.0
+LINK_LOSS_S = 10.0
+
+
+@dataclass
+class MissionTarget:
+    lat: float
+    lon: float
+    label: str
+    camera: str
+    event_id: str | None = None
+    confidence: float = 0.0
+
+
+@dataclass
+class Mission:
+    id: int
+    target: MissionTarget
+    state: str = "queued"
+    reason: str = ""
+    created_at: float = field(default_factory=time.time)
+    launched_at: float | None = None
+    arrived_at: float | None = None
+    ended_at: float | None = None
+    distance_m: float | None = None
+    target_updates: int = 0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class _Abort(Exception):
+    def __init__(self, state: str, reason: str, go_home: bool):
+        super().__init__(reason)
+        self.state = state
+        self.reason = reason
+        self.go_home = go_home
+
+
+class MissionRunner:
+    def __init__(
+        self,
+        vehicle: Vehicle,
+        drone: DroneConfig,
+        safety: SafetyConfig,
+        on_change: Callable[[Mission], None] | None = None,
+        time_scale: float = 1.0,
+    ):
+        self.v = vehicle
+        self.cfg = drone
+        self.safety = safety
+        self.on_change = on_change
+        self.time_scale = time_scale  # tests run the simulator faster
+        self._ids = itertools.count(1)
+        self._lock = threading.Lock()
+        self._current: Mission | None = None
+        self._recall = threading.Event()
+        self._stop = threading.Event()
+        self._last_launch = 0.0
+        self.history: deque[Mission] = deque(maxlen=50)
+
+    # ── Public ────────────────────────────────────────────────────────────────
+
+    @property
+    def busy(self) -> bool:
+        with self._lock:
+            return self._current is not None
+
+    @property
+    def current(self) -> Mission | None:
+        with self._lock:
+            return self._current
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._recall.set()
+
+    def cooldown_remaining(self) -> float:
+        return max(0.0, self.safety.cooldown_s - (time.monotonic() - self._last_launch)) if self._last_launch else 0.0
+
+    def request(self, target: MissionTarget, *, manual: bool = False) -> tuple[bool, str, Mission | None]:
+        """Start a mission unless one is running. `manual` skips the cooldown."""
+        with self._lock:
+            if self._current is not None:
+                return False, f"المهمة #{self._current.id} قيد التنفيذ", self._current
+            if not manual and self.cooldown_remaining() > 0:
+                return False, f"فترة انتظار بين الإرسالات: باقي {self.cooldown_remaining():.0f} ث", None
+            ok, reason = self._preflight(target)
+            mission = Mission(next(self._ids), target)
+            if not ok:
+                mission.state = "failed"
+                mission.reason = reason
+                mission.ended_at = time.time()
+                self.history.appendleft(mission)
+                self._notify(mission)
+                return False, reason, mission
+            self._current = mission
+            self._last_launch = time.monotonic()
+            self._recall.clear()
+        threading.Thread(target=self._run, args=(mission,), name=f"mission-{mission.id}", daemon=True).start()
+        return True, "تم الإرسال", mission
+
+    def update_target(self, lat: float, lon: float) -> None:
+        """A newer position estimate for the object being investigated."""
+        with self._lock:
+            m = self._current
+            if m is None or not self.cfg.follow_target:
+                return
+            if haversine_m(m.target.lat, m.target.lon, lat, lon) < 3.0:
+                return
+            m.target.lat, m.target.lon = lat, lon
+            m.target_updates += 1
+
+    def recall(self) -> bool:
+        if not self.busy:
+            return False
+        self._recall.set()
+        return True
+
+    def status(self) -> dict:
+        m = self.current
+        return {
+            "busy": m is not None,
+            "mission": m.to_dict() if m else None,
+            "cooldown_s": round(self.cooldown_remaining()),
+            "history": [h.to_dict() for h in list(self.history)[:20]],
+        }
+
+    # ── Checks ────────────────────────────────────────────────────────────────
+
+    def _home(self) -> tuple[float | None, float | None]:
+        if self.safety.home_lat is not None and self.safety.home_lon is not None:
+            return self.safety.home_lat, self.safety.home_lon
+        t = self.v.telemetry()
+        if t.home_lat is not None:
+            return t.home_lat, t.home_lon
+        if not t.armed and t.lat is not None:
+            return t.lat, t.lon
+        return None, None
+
+    def _preflight(self, target: MissionTarget) -> tuple[bool, str]:
+        t = self.v.telemetry()
+        if not t.connected:
+            return False, "لا يوجد اتصال مع الدرون"
+        if t.lat is None or t.gps_fix < 3:
+            return False, "الدرون بدون إشارة GPS كاملة (3D fix)"
+        if t.gps_sats and t.gps_sats < self.safety.min_gps_sats:
+            return False, f"عدد أقمار GPS قليل ({t.gps_sats})"
+        hlat, hlon = self._home()
+        if hlat is None:
+            return False, "نقطة الإقلاع (Home) غير معروفة"
+        dist = haversine_m(hlat, hlon, target.lat, target.lon)
+        if dist > self.safety.max_distance_m:
+            return False, f"الهدف على بعد {dist:.0f} م من نقطة الإقلاع، والحد المسموح {self.safety.max_distance_m:.0f} م"
+        if t.battery_pct is not None and t.battery_pct < self.safety.min_battery_pct:
+            return False, f"البطارية {t.battery_pct:.0f}% أقل من الحد الأدنى {self.safety.min_battery_pct:.0f}%"
+        airborne = t.armed and t.rel_alt_m > 2.0
+        if airborne and t.mode in PILOT_MODES:
+            return False, f"الطيار يتحكم بالدرون يدوياً ({t.mode})"
+        if not airborne and not self.cfg.auto_takeoff:
+            return False, "الدرون على الأرض والإقلاع التلقائي (auto_takeoff) معطّل"
+        return True, ""
+
+    def _guard(self, m: Mission, *, expect_guided: bool = True) -> None:
+        if self._recall.is_set():
+            # Also on software shutdown: never leave the drone hovering in GUIDED.
+            reason = "تم إيقاف النظام، أُعيد الدرون إلى نقطة الإقلاع" if self._stop.is_set() else "أُرجع بأمر من المشغّل"
+            raise _Abort("cancelled", reason, go_home=True)
+        t = self.v.telemetry()
+        if not t.connected:
+            if not hasattr(m, "_lost_since"):
+                m._lost_since = time.monotonic()  # type: ignore[attr-defined]
+            elif time.monotonic() - m._lost_since > LINK_LOSS_S:  # type: ignore[attr-defined]
+                raise _Abort("failed", "انقطع الاتصال مع الدرون (يتولى نظام الأمان في الطيار الآلي)", go_home=True)
+            return
+        if hasattr(m, "_lost_since"):
+            del m._lost_since  # type: ignore[attr-defined]
+        if expect_guided and t.mode != "GUIDED":
+            raise _Abort("cancelled", f"الطيار غيّر الوضع إلى {t.mode}، أوقفت المهمة", go_home=False)
+        if t.battery_pct is not None and t.battery_pct < self.safety.rtl_battery_pct:
+            raise _Abort("failed", f"البطارية منخفضة ({t.battery_pct:.0f}%)، عودة إلى نقطة الإقلاع", go_home=True)
+        if m.launched_at and (time.time() - m.launched_at) * self.time_scale > self.safety.max_mission_s:
+            raise _Abort("completed", "انتهى الوقت الأقصى للمهمة، عودة إلى نقطة الإقلاع", go_home=True)
+
+    # ── Mission ───────────────────────────────────────────────────────────────
+
+    def _sleep(self, seconds: float) -> None:
+        self._stop.wait(seconds / self.time_scale)
+
+    def _set_state(self, m: Mission, state: str, reason: str = "") -> None:
+        m.state = state
+        if reason:
+            m.reason = reason
+        log.info("mission #%d: %s %s", m.id, state, reason)
+        self._notify(m)
+
+    def _notify(self, m: Mission) -> None:
+        if self.on_change:
+            try:
+                self.on_change(m)
+            except Exception:
+                log.exception("mission callback failed")
+
+    def _run(self, m: Mission) -> None:
+        alt = self.cfg.takeoff_alt_m
+        try:
+            self._set_state(m, "launching", f"نحو {m.target.label}")
+            m.launched_at = time.time()
+            t = self.v.telemetry()
+            airborne = t.armed and t.rel_alt_m > 2.0
+            if not self.v.set_mode("GUIDED"):
+                raise _Abort("failed", "الطيار الآلي رفض وضع GUIDED", go_home=airborne)
+            if not airborne:
+                if not self.v.arm():
+                    raise _Abort("failed", "رُفض التسليح (Arm): راجع رسائل pre-arm", go_home=False)
+                if not self.v.takeoff(alt):
+                    raise _Abort("failed", "رُفض الإقلاع", go_home=True)
+                deadline = time.monotonic() + 90 / self.time_scale
+                while self.v.telemetry().rel_alt_m < alt * 0.9:
+                    self._guard(m)
+                    if time.monotonic() > deadline:
+                        raise _Abort("failed", "لم يصل إلى ارتفاع الإقلاع", go_home=True)
+                    self._sleep(0.5)
+            self.v.set_speed(self.cfg.cruise_speed_ms)
+
+            self._set_state(m, "transit")
+            last_goto = 0.0
+            while True:
+                self._guard(m)
+                t = self.v.telemetry()
+                dist = haversine_m(t.lat, t.lon, m.target.lat, m.target.lon)
+                m.distance_m = round(dist, 1)
+                if dist <= self.cfg.arrive_radius_m:
+                    break
+                if time.monotonic() - last_goto >= GOTO_RESEND_S / self.time_scale:
+                    self.v.goto(m.target.lat, m.target.lon, alt)
+                    last_goto = time.monotonic()
+                self._sleep(0.5)
+
+            m.arrived_at = time.time()
+            self.v.look_at(m.target.lat, m.target.lon)
+            self._set_state(m, "on_station", f"يراقب لمدة {self.cfg.loiter_s:.0f} ث")
+            station = (m.target.lat, m.target.lon)
+            end = time.monotonic() + self.cfg.loiter_s / self.time_scale
+            while time.monotonic() < end:
+                self._guard(m)
+                if haversine_m(station[0], station[1], m.target.lat, m.target.lon) > self.cfg.arrive_radius_m:
+                    station = (m.target.lat, m.target.lon)
+                    self.v.goto(station[0], station[1], alt)
+                    self.v.look_at(station[0], station[1])
+                t = self.v.telemetry()
+                m.distance_m = round(haversine_m(t.lat, t.lon, m.target.lat, m.target.lon), 1)
+                self._sleep(0.5)
+            self._go_home(m, "completed", "انتهى التحري")
+        except _Abort as a:
+            if a.go_home:
+                self._go_home(m, a.state, a.reason)
+            else:
+                m.ended_at = time.time()
+                self._set_state(m, a.state, a.reason)
+        except Exception as exc:  # never leave a mission hanging
+            log.exception("mission #%d crashed", m.id)
+            self._go_home(m, "failed", f"خطأ داخلي: {exc}")
+        finally:
+            with self._lock:
+                self.history.appendleft(m)
+                self._current = None
+
+    def _go_home(self, m: Mission, final_state: str, reason: str) -> None:
+        if not self.v.telemetry().armed:
+            m.ended_at = time.time()
+            self._set_state(m, final_state, reason)
+            return
+        self._set_state(m, "returning", reason)
+        if not self.v.set_mode(GO_HOME_MODE):
+            log.error("mission #%d: RTL refused by autopilot!", m.id)
+            m.ended_at = time.time()
+            self._set_state(m, "failed", "الطيار الآلي رفض RTL، تحكم يدوياً فوراً")
+            return
+        deadline = time.monotonic() + 900 / self.time_scale
+        while self.v.telemetry().armed and time.monotonic() < deadline and not self._stop.is_set():
+            self._sleep(1.0)
+        m.ended_at = time.time()
+        self._set_state(m, final_state, reason + ("" if not self.v.telemetry().armed else " (ما زال في الجو)"))

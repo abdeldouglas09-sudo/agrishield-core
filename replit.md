@@ -24,6 +24,8 @@ _Replace the heading above with the project's name, and this line with one sente
 
 _Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
 
+- `artifacts/vision-engine/` — standalone Python system: camera (RTSP/Tapo) → YOLOE detection → drone dispatch over MAVLink, with its own dashboard on port 8090. See its README.md; run with `start.sh` / `start.bat`.
+
 ## Architecture decisions
 
 _Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
