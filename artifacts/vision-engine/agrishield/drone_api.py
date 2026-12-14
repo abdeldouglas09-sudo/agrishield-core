@@ -8,6 +8,13 @@ commands here; it never speaks MAVLink itself.
                                 "mode": "LOITER"}            (mode only for set_mode)
     POST /api/drone/dispatch   {"lat": .., "lon": .., "label": "..", "ref": "ts-dispatch:12", "confidence": 0.9}
 
+    Fleet (fleet.enabled: true, up to 4 drones):
+    GET  /api/fleet            every drone, sectors / perimeter patrols, herd, verify looks, recent fleet events
+    POST /api/fleet/command    {"command": "recall_all"|"resume"|"patrol_now"|"rtl"|"land"|"hold"|"clear_fault",
+                                "drone": "D1"}               (drone only for the per-drone commands)
+    POST /api/fleet/verify     {"lat": .., "lon": .., "label": ".."}   send the best drone to look
+    POST /api/fleet/herd       {"lat": .., "lon": ..}                  herd a hog group seen there
+
 Authentication: the api-server sends `x-vision-token`, an HMAC of the shared
 SESSION_SECRET (same scheme as artifacts/api-server/src/lib/vision-engine.ts).
 A browser can instead use the local dashboard's Basic auth (web.password).
@@ -52,6 +59,17 @@ class CommandBody(BaseModel):
     reason: str = Field(default="", max_length=200)
 
 
+class FleetCommandBody(BaseModel):
+    command: str = Field(pattern="^(recall_all|resume|patrol_now|rtl|land|hold|clear_fault)$")
+    drone: str | None = Field(default=None, max_length=32)
+
+
+class PointBody(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    label: str = Field(default="", max_length=120)
+
+
 class DispatchBody(BaseModel):
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
@@ -62,8 +80,7 @@ class DispatchBody(BaseModel):
     manual: bool = True
 
 
-def create_drone_router(shield: "AgriShield") -> APIRouter:
-    router = APIRouter(prefix="/api/drone")
+def make_auth(shield: "AgriShield"):
     password = shield.cfg.web.password
 
     def auth(request: Request) -> None:
@@ -84,7 +101,12 @@ def create_drone_router(shield: "AgriShield") -> APIRouter:
             return
         raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Basic"})
 
-    deps = [Depends(auth)]
+    return auth
+
+
+def create_drone_router(shield: "AgriShield") -> APIRouter:
+    router = APIRouter(prefix="/api/drone")
+    deps = [Depends(make_auth(shield))]
 
     @router.get("", dependencies=deps)
     def drone_status() -> dict:
@@ -97,12 +119,15 @@ def create_drone_router(shield: "AgriShield") -> APIRouter:
             "link": v.link_health() if v is not None else None,
             "missions": shield.missions.status() if shield.missions else None,
             "failsafe": failsafe.status() if failsafe is not None and hasattr(failsafe, "status") else None,
+            "fleet": shield.fleet.status() if getattr(shield, "fleet", None) is not None else None,
         }
 
     @router.post("/command", dependencies=deps)
     def command(body: CommandBody) -> dict:
         v = shield.vehicle
         if v is None:
+            if getattr(shield, "fleet", None) is not None:
+                raise HTTPException(409, "the fleet is enabled: use /api/fleet/command with a drone id")
             raise HTTPException(409, "drone is disabled (drone.type: off)")
         c = body.command
         log.warning("operator command from dashboard: %s%s", c, f" {body.mode}" if body.mode else "")
@@ -137,6 +162,14 @@ def create_drone_router(shield: "AgriShield") -> APIRouter:
 
     @router.post("/dispatch", dependencies=deps)
     def dispatch(body: DispatchBody) -> dict:
+        fleet = getattr(shield, "fleet", None)
+        if fleet is not None:
+            ok, why, vid = fleet.verify(body.lat, body.lon, body.label)
+            if not ok:
+                raise HTTPException(409, why)
+            shield.store.add("dispatch", f"🚁 إرسال من لوحة التحكم (الأسطول): {body.label} - {why}",
+                             fleet_verify=vid, target_lat=body.lat, target_lon=body.lon, ref=body.ref)
+            return {"ok": True, "fleet_verify": vid, "message": why}
         if shield.missions is None:
             raise HTTPException(409, "drone is disabled (drone.type: off)")
         target = MissionTarget(body.lat, body.lon, body.label, body.camera, event_id=body.ref,
@@ -147,5 +180,55 @@ def create_drone_router(shield: "AgriShield") -> APIRouter:
         shield.store.add("dispatch", f"🚁 إرسال من لوحة التحكم: {body.label}", mission_id=mission.id,
                          target_lat=body.lat, target_lon=body.lon, ref=body.ref)
         return {"ok": True, "mission": mission.to_dict()}
+
+    return router
+
+
+def create_fleet_router(shield: "AgriShield") -> APIRouter:
+    router = APIRouter(prefix="/api/fleet")
+    deps = [Depends(make_auth(shield))]
+
+    def fleet():
+        f = getattr(shield, "fleet", None)
+        if f is None:
+            raise HTTPException(409, "the fleet is off (set fleet.enabled: true in config.yaml)")
+        return f
+
+    @router.get("", dependencies=deps)
+    def fleet_status() -> dict:
+        f = getattr(shield, "fleet", None)
+        if f is None:
+            return {"enabled": False}
+        return {"enabled": True, **f.status()}
+
+    @router.post("/command", dependencies=deps)
+    def fleet_command(body: FleetCommandBody) -> dict:
+        f = fleet()
+        log.warning("operator fleet command: %s %s", body.command, body.drone or "")
+        ok, msg = f.command(body.command, body.drone)
+        shield.store.add("operator", f"أمر للأسطول من لوحة التحكم: {body.command}"
+                         + (f" {body.drone}" if body.drone else "") + f" ({msg})",
+                         command=body.command, drone=body.drone, ok=ok)
+        if not ok:
+            raise HTTPException(409, msg)
+        return {"ok": True, "message": msg}
+
+    @router.post("/verify", dependencies=deps)
+    def fleet_verify(body: PointBody) -> dict:
+        ok, msg, vid = fleet().verify(body.lat, body.lon, body.label)
+        if not ok:
+            raise HTTPException(409, msg)
+        shield.store.add("operator", f"تحقق يدوي بالأسطول عند {body.lat:.5f}, {body.lon:.5f}: {msg}",
+                         fleet_verify=vid, target_lat=body.lat, target_lon=body.lon)
+        return {"ok": True, "verify_id": vid, "message": msg}
+
+    @router.post("/herd", dependencies=deps)
+    def fleet_herd(body: PointBody) -> dict:
+        ok, msg = fleet().herd(body.lat, body.lon)
+        if not ok:
+            raise HTTPException(409, msg)
+        shield.store.add("operator", f"تهجير يدوي بالأسطول عند {body.lat:.5f}, {body.lon:.5f}: {msg}",
+                         target_lat=body.lat, target_lon=body.lon)
+        return {"ok": True, "message": msg}
 
     return router

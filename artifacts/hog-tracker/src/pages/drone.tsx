@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { RadioTower, Crosshair, Home, ArrowDownCircle, OctagonX, PowerOff } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { FleetPanel } from "@/components/fleet-panel";
 
 export default function Drone() {
   const { data: drone, isLoading: droneLoading } = useGetDroneStatus({
@@ -52,6 +53,7 @@ export default function Drone() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
+          <FleetPanel />
           <Card className="bg-card/40 border-border">
             <CardHeader className="p-4 border-b border-border/50 bg-muted/20">
               <CardTitle className="text-sm uppercase tracking-widest flex items-center gap-2">

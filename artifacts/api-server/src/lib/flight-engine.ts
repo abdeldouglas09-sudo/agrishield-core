@@ -64,7 +64,39 @@ export interface EngineDroneStatus {
   link: Record<string, unknown> | null;
   missions: { busy: boolean; mission: EngineMission | null; cooldown_s: number; history: EngineMission[] } | null;
   failsafe: Record<string, unknown> | null;
+  /** Multi-drone fleet (fleet.enabled in the engine config), null when off. */
+  fleet?: EngineFleetStatus | null;
 }
+
+export interface EngineFleetDrone {
+  id: string;
+  state: string;
+  sector: string | null;
+  arc: string | null;
+  note: string;
+  battery_pct: number | null;
+  lat: number | null;
+  lon: number | null;
+  alt_m: number;
+  mode: string;
+  connected: boolean;
+  armed?: boolean;
+}
+
+export interface EngineFleetStatus {
+  running: boolean;
+  mode: "perimeter" | "sectors";
+  interval_min?: number;
+  next_patrol_in_s?: number | null;
+  weather: string;
+  home: [number, number];
+  boundary: [number, number][];
+  drones: EngineFleetDrone[];
+  herd: { lat: number; lon: number; drones: string[]; push_deg: number | null } | null;
+  events?: { at: number; kind: string; drone: string | null; msg: string }[];
+}
+
+export type FleetCommand = "recall_all" | "resume" | "patrol_now" | "rtl" | "land" | "hold" | "clear_fault";
 
 export class FlightEngineError extends Error {
   constructor(message: string, readonly status: number) {
@@ -177,6 +209,11 @@ export class FlightEngineClient extends EventEmitter {
 
   async command(command: EngineCommand, opts: { mode?: string; reason?: string } = {}): Promise<{ ok: boolean }> {
     return (await this._request("POST", "/api/drone/command", { command, ...opts }, 15000)) as { ok: boolean };
+  }
+
+  async fleetCommand(command: FleetCommand, drone?: string): Promise<{ ok: boolean; message: string }> {
+    return (await this._request("POST", "/api/fleet/command", drone ? { command, drone } : { command }, 15000)) as
+      { ok: boolean; message: string };
   }
 
   async dispatch(req: { lat: number; lon: number; label: string; camera: string; ref: string; confidence: number; manual: boolean }):

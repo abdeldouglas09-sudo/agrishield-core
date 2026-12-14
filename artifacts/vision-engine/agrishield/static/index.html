@@ -36,27 +36,50 @@
   .ev .t { color:var(--muted); font-size:11px; }
   .ev.dispatch .m, .ev.approaching .m { color:var(--warn); font-weight:600; }
   .ev.dispatch_refused .m { color:var(--bad); }
+  .ev.thermal_confirmed .m { color:var(--warn); font-weight:600; }
+  .ev.thermal_rejected .m { color:var(--muted); }
   .side { display:flex; flex-direction:column; gap:16px; }
   .mission { font-size:14px; }
   .mission .state { font-size:16px; font-weight:600; margin-bottom:6px; }
   #lightbox { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; }
   #lightbox img { max-width:95vw; max-height:95vh; }
+  .fleet-map { width:100%; aspect-ratio:1/1; background:#0b100e; border-radius:6px; border:1px solid var(--line); }
+  .fleet-row { display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:13px;
+               padding:6px 0; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .fleet-row .id { font-weight:600; min-width:28px; }
+  .fleet-row .btns { display:flex; gap:4px; }
+  .fleet-row .btns button { padding:3px 8px; font-size:12px; }
+  .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; width:60px; display:inline-block; vertical-align:middle; }
+  .bar > i { display:block; height:100%; background:var(--ok); }
+  .fleet-btns { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
   .toast { position:fixed; bottom:20px; left:20px; background:var(--panel); border:1px solid var(--line); padding:10px 14px; border-radius:8px; display:none; }
 </style>
 </head>
 <body>
 <header>
   <div><h1>🛡️ AgriShield</h1><div class="sub">كاميرات ← تحليل بالذكاء الاصطناعي ← درون</div></div>
-  <div id="uptime" class="sub"></div>
+  <div><span id="sim-banner" class="pill warn" style="display:none">🧪 وضع المحاكاة: لا يوجد عتاد حقيقي</span>
+    <span id="uptime" class="sub"></span></div>
 </header>
 <main>
   <section class="cams" id="cams"></section>
   <aside class="side">
-    <div class="panel">
+    <div class="panel" id="fleet-panel" style="display:none">
+      <h2>🛸 الأسطول <span id="fleet-pill" class="pill">—</span></h2>
+      <div class="fleet-btns">
+        <button onclick="fleetCmd('patrol_now')">دورية الآن</button>
+        <button id="fleet-resume" onclick="fleetCmd('resume')">استئناف الدوريات</button>
+        <button class="danger" onclick="confirm('إرجاع كل الدرونات وإيقاف الدوريات؟') && fleetCmd('recall_all')">إرجاع الكل</button>
+      </div>
+      <div id="fleet-info" class="sub" style="color:var(--muted);font-size:12px;margin-bottom:6px"></div>
+      <svg id="fleet-map" class="fleet-map" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet"></svg>
+      <div id="fleet-drones"></div>
+    </div>
+    <div class="panel" id="drone-panel">
       <h2>🚁 الدرون <span id="drone-link" class="pill">—</span></h2>
       <table id="drone"></table>
     </div>
-    <div class="panel mission">
+    <div class="panel mission" id="mission-panel">
       <h2>المهمة الحالية <button id="recall" class="danger" disabled>إرجاع الدرون</button></h2>
       <div id="mission">لا توجد مهمة</div>
     </div>
@@ -83,6 +106,81 @@ async function post(url) {
   return true;
 }
 
+async function fleetCmd(command, drone) {
+  const r = await fetch("/api/fleet/command", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(drone ? { command, drone } : { command }) });
+  const b = await r.json().catch(() => ({}));
+  toast(r.ok ? "✅ " + (b.message || "تم") : "❌ " + (b.detail || r.status));
+}
+
+const FLEET_STATES = { ground:"على الأرض (شحن)", launching:"يقلع", to_station:"في الطريق", on_duty:"في الدورية",
+  herding:"يهجّر", returning:"يعود", pilot:"الطيار يتحكم", lost:"انقطع الاتصال", fault:"عطل", verifying:"يتحقق" };
+const FLEET_COLORS = { ground:"#8b9a91", launching:"#4fa3ff", to_station:"#4fa3ff", on_duty:"#3ecf8e",
+  herding:"#f5a623", returning:"#c084fc", pilot:"#ef4444", lost:"#ef4444", fault:"#ef4444", verifying:"#facc15" };
+
+function renderFleet(f) {
+  $("fleet-panel").style.display = f ? "" : "none";
+  $("drone-panel").style.display = f ? "none" : "";
+  $("mission-panel").style.display = f ? "none" : "";
+  if (!f) return;
+  const flying = f.drones.filter(d => !["ground", "fault"].includes(d.state)).length;
+  $("fleet-pill").className = "pill " + (f.running ? "ok" : "warn");
+  $("fleet-pill").textContent = (f.running ? "يعمل" : "متوقف") + ` · ${flying}/${f.drones.length} في الجو`;
+  $("fleet-resume").disabled = f.running;
+  const info = [];
+  if (f.mode === "perimeter") {
+    info.push(`دوريات الجدار كل ${Math.round(f.interval_min)} د`);
+    if (f.perimeter && !f.perimeter.feasible) info.push(`<b style="color:var(--warn)">تحتاج ${f.perimeter.drones_needed} درونات لهذه الفترة</b>`);
+    if (f.running && f.next_patrol_in_s != null) {
+      const n = Math.max(0, f.next_patrol_in_s);
+      info.push(`الدورية القادمة بعد ${Math.floor(n / 60)}د ${n % 60}ث`);
+    }
+    const last = (f.patrols || []).slice(-1)[0];
+    if (last) info.push(`الجولة ${last.round}: ${last.launched} درون`);
+  } else info.push(`${f.sectors.length} قطاعات`);
+  if (f.weather && f.weather !== "ok") info.push("الطقس: " + esc(f.weather));
+  if (f.herd) info.push(`<b style="color:var(--warn)">تهجير جارٍ (${f.herd.drones.length} درون)</b>`);
+  $("fleet-info").innerHTML = info.join(" · ");
+
+  // Map: boundary, pad, drones, herd (simple equirectangular projection).
+  const pts = (f.boundary || []).concat(f.drones.filter(d => d.lat != null).map(d => [d.lat, d.lon]));
+  if (f.herd) pts.push([f.herd.lat, f.herd.lon]);
+  if (pts.length) {
+    const lats = pts.map(p => p[0]), lons = pts.map(p => p[1]);
+    const k = Math.cos((Math.min(...lats) + Math.max(...lats)) / 2 * Math.PI / 180);
+    const x0 = Math.min(...lons) * k, x1 = Math.max(...lons) * k, y0 = Math.min(...lats), y1 = Math.max(...lats);
+    const span = Math.max(x1 - x0, y1 - y0) || 1e-4;
+    const X = lon => 6 + (lon * k - x0) / span * 88 + (88 - (x1 - x0) / span * 88) / 2;
+    const Y = lat => 94 - (lat - y0) / span * 88 - (88 - (y1 - y0) / span * 88) / 2;
+    let svg = "";
+    if (f.boundary && f.boundary.length) svg += `<polygon points="${f.boundary.map(p => X(p[1]) + "," + Y(p[0])).join(" ")}" fill="rgba(62,207,142,.06)" stroke="#3ecf8e" stroke-width=".6"/>`;
+    if (f.home) svg += `<rect x="${X(f.home[1]) - 1.6}" y="${Y(f.home[0]) - 1.6}" width="3.2" height="3.2" fill="#8b9a91"><title>محطة الشحن</title></rect>`;
+    if (f.herd) svg += `<circle cx="${X(f.herd.lon)}" cy="${Y(f.herd.lat)}" r="3" fill="none" stroke="#f5a623" stroke-width=".8"><title>القطيع</title></circle>`;
+    for (const d of f.drones) {
+      if (d.lat == null) continue;
+      const c = FLEET_COLORS[d.state] || "#fff";
+      svg += `<g><circle cx="${X(d.lon)}" cy="${Y(d.lat)}" r="1.8" fill="${c}"/><text x="${X(d.lon) + 2.4}" y="${Y(d.lat) + 1.2}" font-size="3.4" fill="${c}">${esc(d.id)}</text></g>`;
+    }
+    $("fleet-map").innerHTML = svg;
+  }
+
+  $("fleet-drones").innerHTML = f.drones.map(d => {
+    const b = d.battery_pct == null ? null : Math.round(d.battery_pct);
+    const air = !["ground", "fault", "lost"].includes(d.state);
+    return `<div class="fleet-row">
+      <span class="id" style="color:${FLEET_COLORS[d.state] || "inherit"}">${esc(d.id)}</span>
+      <span>${FLEET_STATES[d.state] || esc(d.state)}${d.arc ? " · " + esc(d.arc) : d.sector ? " · " + esc(d.sector) : ""}</span>
+      <span><span class="bar"><i style="width:${b ?? 0}%;background:${b != null && b < 30 ? "var(--bad)" : "var(--ok)"}"></i></span> ${b == null ? "—" : b + "%"}</span>
+      <span style="color:var(--muted)">${d.alt_m.toFixed(0)} م · ${esc(d.mode)}${d.connected ? "" : " · <b style='color:var(--bad)'>بدون اتصال</b>"}</span>
+      <span class="btns">
+        ${air ? `<button onclick="fleetCmd('rtl','${esc(d.id)}')">RTL</button><button onclick="fleetCmd('hold','${esc(d.id)}')">HOLD</button><button class="danger" onclick="fleetCmd('land','${esc(d.id)}')">LAND</button>` : ""}
+        ${d.state === "fault" ? `<button onclick="fleetCmd('clear_fault','${esc(d.id)}')">مسح العطل</button>` : ""}
+      </span>
+      ${d.note ? `<div style="width:100%;color:var(--muted);font-size:11px">${esc(d.note)}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
 function buildCams(cams) {
   $("cams").innerHTML = cams.map((c, i) => `
     <div class="panel cam">
@@ -99,12 +197,15 @@ function renderStatus(s) {
   if (!camsBuilt) buildCams(s.cameras);
   const h = Math.floor(s.uptime_s / 3600), m = Math.floor(s.uptime_s % 3600 / 60);
   $("uptime").textContent = `يعمل منذ ${h}س ${m}د`;
+  $("sim-banner").style.display = s.simulation ? "" : "none";
   s.cameras.forEach((c, i) => {
     const meta = $("cam-meta-" + i); if (!meta) return;
     meta.innerHTML = `
       <span class="pill ${c.connected ? "ok" : "bad"}">${c.connected ? "متصلة" : "غير متصلة"}</span>
       <span>كاميرا ${c.fps} fps</span><span>تحليل ${c.analysis_fps} fps</span>
       ${c.resolution ? `<span>${c.resolution[0]}×${c.resolution[1]}</span>` : ""}
+      ${c.kind === "thermal" ? `<span class="pill">حرارية${c.standby ? " · بانتظار طلب تحقق" : " · تحلّل الآن"}</span>` : ""}
+      ${c.confirm_with ? `<span class="pill">التأكيد: ${esc(c.confirm_with)}</span>` : ""}
       ${c.located ? "" : `<span class="pill warn">بدون إحداثيات: لا يمكن إرسال الدرون</span>`}
       ${c.error ? `<span class="pill bad">${esc(c.error)}</span>` : ""}
       ${c.detector_error ? `<span class="pill bad">${esc(c.detector_error)}</span>` : ""}`;
@@ -112,6 +213,7 @@ function renderStatus(s) {
       `<span class="pill ${o.approaching ? "warn" : ""}">${esc(o.name)} #${o.track_id} · ${Math.round(o.confidence * 100)}%${o.approaching ? " · يقترب" : ""}</span>`).join("");
   });
 
+  renderFleet(s.fleet);
   const d = s.drone;
   if (!d) { $("drone").innerHTML = "<tr><td>الدرون</td><td>غير مفعّل</td></tr>"; $("drone-link").textContent = "off"; }
   else {

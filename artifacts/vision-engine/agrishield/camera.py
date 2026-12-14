@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -58,6 +59,7 @@ class CameraReader:
         read_timeout_s: float = READ_TIMEOUT_S,
         stall_timeout_s: float = STALL_TIMEOUT_S,
         max_backoff_s: float = 30.0,
+        size: tuple[int, int] | None = None,
     ):
         self.name = name
         self.source = source
@@ -76,6 +78,7 @@ class CameraReader:
         self.read_timeout_s = read_timeout_s
         self.stall_timeout_s = stall_timeout_s
         self.max_backoff_s = max_backoff_s
+        self.size = size             # requested capture size for USB / UVC devices (e.g. 720x480)
         self.reconnects = 0          # times the link dropped after being up
         self.connected_since: float | None = None
 
@@ -128,8 +131,19 @@ class CameraReader:
             if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
                 params += [cv2.CAP_PROP_READ_TIMEOUT_MSEC, int(self.read_timeout_s * 1000)]
             cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG, params) if params else cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+        elif isinstance(src, int) and sys.platform == "win32":
+            # USB / UVC devices (laptop webcam, 5.8 GHz analog receivers, USB
+            # thermal cores): DirectShow opens cheap capture sticks faster and
+            # more reliably than the default Media Foundation backend.
+            cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(src)
         else:
             cap = cv2.VideoCapture(src)
+        if isinstance(src, int) and self.size:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
         try:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         except Exception:  # not all backends support it

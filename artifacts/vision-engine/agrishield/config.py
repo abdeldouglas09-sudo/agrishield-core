@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,28 @@ class CameraConfig:
     # "fixed" (mast / pole) or "drone" (on the drone: position, height and heading
     # come from drone telemetry, tilt_deg is the gimbal pitch, 90 = straight down).
     mount: str = "fixed"
+    # mount: drone with the fleet enabled: the fleet drone id this camera rides on.
+    drone: str = ""
+    # Simulation mode (SIMULATION_MODE=true): read this instead of the real
+    # source: a test video / image file, or a webcam index such as "0" for the
+    # laptop's own camera. Lets the optical and thermal feeds be faked.
+    sim_source: str = ""
+    # Optical -> thermal confirmation. On the optical camera: the name of a
+    # thermal camera that looks at the same scene. When the optical detector is
+    # not sure (low confidence, camouflage, brush, glare, night), the thermal
+    # feed is checked for a warm body at the same spot before any alert or
+    # MAVLink action. confirm_offset_x shifts the optical box centre into the
+    # thermal image (fraction of the width) when the two cameras are not
+    # perfectly aligned; confirm_tolerance is how far apart the centres may be.
+    confirm_with: str = ""
+    confirm_offset_x: float = 0.0
+    confirm_tolerance: float = 0.15
+    # On the thermal camera: only analysed when an optical camera asks
+    # (saves CPU), and never raises alerts of its own.
+    confirm_only: bool = False
+    # USB / UVC devices only: ask for this capture size, e.g. [720, 480] for a
+    # 5.8 GHz analog receiver. Empty = the device default.
+    capture_size: list[int] = field(default_factory=list)
 
     @property
     def aim_known(self) -> bool:
@@ -84,7 +107,12 @@ class CameraConfig:
         return (self.mount == "fixed" and self.lat is not None and self.heading_deg is not None
                 and self.fixed_orientation)
 
-    def resolved_source(self) -> str:
+    def resolved_source(self, simulation: bool = False) -> str:
+        if simulation:
+            if not self.sim_source:
+                raise ConfigError(f"camera '{self.name}': simulation mode needs `sim_source` (a test video, "
+                                  f"an image, or a webcam index such as \"0\")")
+            return self.sim_source
         if self.tapo is not None:
             return self.tapo.rtsp_url()
         if not self.source:
@@ -193,6 +221,12 @@ class ThreatConfig:
     # camera: a drone goes to look instead of the camera guessing.
     verify_min_conf: float = 0.2
     degraded_confirm_conf: float = 0.6
+    # Optical -> thermal check (cameras[].confirm_with): how long to watch the
+    # thermal feed for a warm body before deciding.
+    thermal_confirm_s: float = 3.0
+    # A refused verify / fleet dispatch (no drone charged, weather) is asked
+    # again after this many seconds while the object stays in view.
+    verify_retry_s: float = 30.0
     # Votes kept per track for its label (stage-2 results flip between frames).
     label_votes: int = 9
     # at most one sighting / approaching alert per camera and class in this period
@@ -229,6 +263,10 @@ class DroneConfig:
     # sim only: where the simulated drone starts (defaults to the first camera)
     sim_home_lat: float | None = None
     sim_home_lon: float | None = None
+    # Simulation mode: "" = the built-in simulated drone; or a MAVLink
+    # connection to ArduPilot SITL ("tcp:127.0.0.1:5760") or to the mock
+    # autopilot (python -m agrishield.mock_autopilot -> "udpin:0.0.0.0:14550").
+    sim_connection: str = ""
 
 
 @dataclass
@@ -287,10 +325,20 @@ class WebConfig:
 class StorageConfig:
     data_dir: str = "data"
     keep_events: int = 500
+    # Disk housekeeping for a system that runs for months: snapshot folders
+    # older than this are deleted (0 = keep forever), and events.jsonl is
+    # rotated to events.jsonl.1 when it grows past max_log_mb.
+    keep_snapshot_days: int = 60
+    max_log_mb: float = 20.0
 
 
 @dataclass
 class AppConfig:
+    # true = no hardware: cameras read their sim_source, the drone is the
+    # built-in simulator (or drone.sim_connection: SITL / mock autopilot).
+    # The SIMULATION_MODE environment variable (or .env line) overrides it,
+    # so the same config.yaml runs both on the bench and on the real F450.
+    simulation: bool = False
     cameras: list[CameraConfig] = field(default_factory=list)
     watch: list[WatchClass] = field(default_factory=_default_watch)
     detector: DetectorConfig = field(default_factory=DetectorConfig)
@@ -303,9 +351,23 @@ class AppConfig:
     wall: "WallConfig" = field(default_factory=lambda: _wall_cfg())
     weather: "WeatherConfig" = field(default_factory=lambda: _weather_cfg())
     thermal: "ThermalConfig" = field(default_factory=lambda: _thermal_cfg())
+    # Multi-drone fleet (agrishield/fleet). Kept as the raw mapping here and
+    # parsed by agrishield.fleet.config (see fleet.example.yaml).
+    fleet: dict = field(default_factory=dict)
 
     def watch_map(self) -> dict[str, WatchClass]:
         return {w.label.lower(): w for w in self.watch}
+
+    def fleet_config(self):
+        """The parsed `fleet:` section (agrishield.fleet.config.FleetConfig), or None when off."""
+        if not self.fleet:
+            return None
+        from .fleet.config import FleetConfigError, load_fleet_config
+        try:
+            fc = load_fleet_config(self.fleet)
+        except (FleetConfigError, TypeError) as exc:
+            raise ConfigError(str(exc)) from None
+        return fc if fc.enabled else None
 
 
 def _wall_cfg():
@@ -405,10 +467,19 @@ def _convert(hint: Any, value: Any, path: str) -> Any:
     return value
 
 
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
 def _expand_env(obj: Any) -> Any:
-    """Allow ${VAR} in string values so passwords can stay out of the file."""
+    """Allow ${VAR} in string values so passwords can stay out of the file.
+
+    Only the ${VAR} form is expanded; an unset variable becomes "" (an empty
+    camera source or password is then reported by validate()). os.path.expandvars
+    would also rewrite $word and, on Windows, %word%, which corrupts passwords
+    that contain $ or %.
+    """
     if isinstance(obj, str):
-        return os.path.expandvars(obj)
+        return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), obj)
     if isinstance(obj, list):
         return [_expand_env(v) for v in obj]
     if isinstance(obj, dict):
@@ -416,13 +487,41 @@ def _expand_env(obj: Any) -> Any:
     return obj
 
 
+def load_dotenv(path: str | Path) -> None:
+    """Load KEY=VALUE lines from a .env file into os.environ (existing vars win).
+
+    Lets camera passwords live in a local, git-ignored .env next to config.yaml
+    and be referenced as ${TAPO_PASSWORD}.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.lower().startswith("export "):
+            key = key[7:].strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
 def load_config(path: str | Path) -> AppConfig:
     p = Path(path)
     if not p.exists():
         raise ConfigError(f"config file not found: {p}")
+    load_dotenv(p.parent / ".env")
     with p.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
     cfg: AppConfig = _build(AppConfig, _expand_env(raw), "config")
+    env = os.environ.get("SIMULATION_MODE", "").strip().lower()
+    if env:
+        cfg.simulation = env in ("1", "true", "yes", "on")
     validate(cfg, base_dir=p.parent)
     return cfg
 
@@ -440,12 +539,22 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         if cam.name in names:
             raise ConfigError(f"camera names must be unique: '{cam.name}'")
         names.add(cam.name)
-        src = cam.resolved_source()
+        if cam.tapo is not None and not cfg.simulation:
+            for key in ("ip", "username", "password"):
+                val = str(getattr(cam.tapo, key, "") or "").strip()
+                if not val or "${" in val:
+                    raise ConfigError(
+                        f"camera '{cam.name}': tapo.{key} is empty. Fill it in config.yaml, or in the "
+                        f".env file next to it (TAPO_IP / TAPO_USER / TAPO_PASSWORD)")
+        src = cam.resolved_source(cfg.simulation)
         # Resolve relative video paths against the config file's folder.
-        if base_dir is not None and cam.tapo is None and "://" not in src and not src.isdigit():
+        if base_dir is not None and (cfg.simulation or cam.tapo is None) and "://" not in src and not src.isdigit():
             candidate = (base_dir / src).resolve()
             if candidate.exists():
-                cam.source = str(candidate)
+                if cfg.simulation:
+                    cam.sim_source = str(candidate)
+                else:
+                    cam.source = str(candidate)
         if (cam.lat is None) != (cam.lon is None):
             raise ConfigError(f"camera '{cam.name}': set both lat and lon, or neither")
         _check_range(cam.name, "heading_deg", cam.heading_deg, 0, 360)
@@ -458,6 +567,17 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
             raise ConfigError(f"camera '{cam.name}': kind must be 'rgb' or 'thermal'")
         if cam.mount not in ("fixed", "drone"):
             raise ConfigError(f"camera '{cam.name}': mount must be 'fixed' or 'drone'")
+    for cam in cfg.cameras:
+        if cam.confirm_with:
+            partner = next((c for c in cfg.cameras if c.name == cam.confirm_with), None)
+            if partner is None or partner is cam:
+                raise ConfigError(f"camera '{cam.name}': confirm_with '{cam.confirm_with}' is not another camera")
+            if partner.kind != "thermal":
+                raise ConfigError(f"camera '{cam.name}': confirm_with must name a thermal camera (kind: thermal)")
+        if cam.capture_size and (len(cam.capture_size) != 2 or min(cam.capture_size) <= 0):
+            raise ConfigError(f"camera '{cam.name}': capture_size must be [width, height]")
+        if not 0 < cam.confirm_tolerance <= 1:
+            raise ConfigError(f"camera '{cam.name}': confirm_tolerance must be in (0, 1]")
     if cfg.drone.type not in ("sim", "mavlink", "off"):
         raise ConfigError("drone.type must be 'sim', 'mavlink' or 'off'")
     if not cfg.watch:
@@ -487,3 +607,18 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         raise ConfigError("detector.enhance must be 'auto' or 'off'")
     if cfg.detector.analysis_fps <= 0:
         raise ConfigError("detector.analysis_fps must be > 0")
+    if cfg.fleet is None:
+        cfg.fleet = {}
+    if not isinstance(cfg.fleet, dict):
+        raise ConfigError("fleet: expected a mapping")
+    fleet = cfg.fleet_config()
+    drone_ids = {d.id for d in fleet.drones} if fleet else set()
+    if fleet is not None and not drone_ids:
+        drone_ids = {f"D{i + 1}" for i in range(fleet.max_drones)}
+    for cam in cfg.cameras:
+        if cam.drone and fleet is None:
+            raise ConfigError(f"camera '{cam.name}': drone '{cam.drone}' needs fleet.enabled: true")
+        if cam.drone and cam.drone not in drone_ids:
+            raise ConfigError(f"camera '{cam.name}': drone '{cam.drone}' is not in fleet.drones ({sorted(drone_ids)})")
+        if fleet is not None and cam.mount == "drone" and not cam.drone:
+            raise ConfigError(f"camera '{cam.name}': with the fleet on, say which drone carries it (drone: D1)")

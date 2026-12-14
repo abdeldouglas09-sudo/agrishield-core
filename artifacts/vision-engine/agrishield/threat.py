@@ -29,6 +29,8 @@ class Track:
     approaching: bool = False
     dispatch_requested: bool = False
     verify_requested: bool = False
+    # A refused dispatch / verify (no drone ready, weather) may ask again after this time.
+    retry_after: float = 0.0
     # Species votes from the close-up check (detector.SpeciesCheck).
     votes: deque = field(default_factory=lambda: deque(maxlen=9))
     stage1_label: str = ""
@@ -124,6 +126,7 @@ class ThreatAnalyzer:
             if (
                 tr.confirmed
                 and not tr.dispatch_requested
+                and now >= tr.retry_after
                 and wc is not None
                 and wc.dispatch
                 and sure
@@ -135,6 +138,7 @@ class ThreatAnalyzer:
                 tr.confirmed
                 and not tr.dispatch_requested
                 and not tr.verify_requested
+                and now >= tr.retry_after
                 and wc is not None
                 and not wc.exclude
                 and ((wc.dispatch and not sure and tr.best_conf >= self.cfg.verify_min_conf)

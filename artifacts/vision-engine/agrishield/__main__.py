@@ -45,7 +45,10 @@ def main(argv: list[str] | None = None) -> int:
     # Fail fast (before cameras and the drone link start) if the port is taken.
     try:
         with socket.socket(socket.AF_INET6 if ":" in cfg.web.host else socket.AF_INET) as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # On Windows SO_REUSEADDR lets a second socket bind a port that is
+            # already in use, so the probe would never fail there.
+            if sys.platform != "win32":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind((cfg.web.host, cfg.web.port))
     except OSError as exc:
         log.error("cannot use port %d (%s). Is AgriShield already running? Change web.port.", cfg.web.port, exc)

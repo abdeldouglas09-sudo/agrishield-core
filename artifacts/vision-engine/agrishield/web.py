@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .app import AgriShield
-from .drone_api import create_drone_router
+from .drone_api import create_drone_router, create_fleet_router
 
 STATIC = Path(__file__).parent / "static"
 
@@ -35,6 +35,7 @@ def create_web_app(shield: AgriShield) -> FastAPI:
     deps = [Depends(auth)]
     # Drone status/control for the TypeScript dashboard (token or Basic auth).
     app.include_router(create_drone_router(shield))
+    app.include_router(create_fleet_router(shield))
 
     @app.get("/", response_class=HTMLResponse, dependencies=deps)
     def index() -> str:

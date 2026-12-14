@@ -1,5 +1,6 @@
 # local settings (contain camera / bot passwords)
 config.yaml
+.env
 # runtime data: snapshots, event log, cached models
 data/
 *.pt
