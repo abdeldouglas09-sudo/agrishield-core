@@ -78,6 +78,8 @@ safety:
   max_alt_m: 120
   link_loss_s: 10
   boundary: []                    # farm outline, [[lat, lon], ...]
+  min_alt_m: 10                   # hard floor for every goto / takeoff (flight wrapper)
+  max_speed_ms: 12
 
 drone:
   type: mavlink
@@ -94,6 +96,34 @@ drone:
   sim_connection: "${SIM_DRONE}"
   sim_home_lat: 30.267
   sim_home_lon: -97.743
+
+# Autonomous loop (agrishield/autonomy). With the cameras on the drone the
+# hogs are found from the air, so the drone patrols patrol_points and a hog
+# its camera confirms (thermal check included) switches it straight to
+#   AUTONOMOUS_INTERCEPT -> TARGET_VERIFY -> DETERRENCE (push out) -> RTL
+# without waiting for anyone. The RadioMaster mode switch always wins.
+# All values are GUESSES for the first field season: start high and slow.
+autonomy:
+  enabled: true
+  engage_min_conf: 0.5            # never below safety.min_dispatch_conf
+  min_alt_m: 15                   # floor for every autonomous waypoint (mesquite / oak)
+  intercept_alt_m: 30
+  track_alt_m: 25
+  deter_alt_m: 18
+  standoff_m: 25                  # stay this far behind the herd
+  track_confirm_s: 6              # watch before pushing
+  max_engage_s: 300
+  patrol_points: []               # [[lat, lon], ...] the route to fly; empty = no patrol
+  patrol_alt_m: 30
+  protected_zones: []             # crops / feeders to push AWAY from: [[[lat, lon], ...], ...]
+
+knowledge:
+  enabled: true
+  drought: false                  # set true in a drought (hogs gather at water)
+  # dirs: ["D:/agrishield/knowledge"]   # extra folders; data/knowledge is always read
+
+logging:
+  structured: true                # data/logs/{vision,decision,mavlink,errors}.jsonl
 
 # The multi-drone fleet stays in the code for later; off for the prototype.
 fleet:

@@ -160,6 +160,27 @@ def create_drone_router(shield: "AgriShield") -> APIRouter:
             raise HTTPException(409, f"drone did not accept '{c}'")
         return {"ok": True, "telemetry": v.telemetry().to_dict()}
 
+    @router.post("/patrol", dependencies=deps)
+    def patrol() -> dict:
+        """Start the autonomous patrol (autonomy.patrol_points); a confirmed hog re-tasks it."""
+        start = getattr(shield, "start_patrol", None)
+        if start is None:
+            raise HTTPException(409, "patrol is not available")
+        ok, why = start()
+        if not ok:
+            raise HTTPException(409, why)
+        return {"ok": True, "message": why}
+
+    @router.get("/logs/{channel}", dependencies=deps)
+    def logs(channel: str, limit: int = 200) -> dict:
+        """Structured logs (vision / decision / mavlink / errors) for the dashboard or a diagnostic agent."""
+        from . import jsonlog
+
+        if channel not in jsonlog.CHANNELS:
+            raise HTTPException(404, f"channels: {', '.join(jsonlog.CHANNELS)}")
+        folder = jsonlog.stats()["folder"]
+        return {"channel": channel, "records": jsonlog.read(folder, channel, min(limit, 2000)) if folder else []}
+
     @router.post("/dispatch", dependencies=deps)
     def dispatch(body: DispatchBody) -> dict:
         fleet = getattr(shield, "fleet", None)

@@ -287,6 +287,10 @@ class SafetyConfig:
     wind_margin: float = 0.3           # +30% energy on the way home for headwind
     fallback_drain_pct_per_min: float = 4.0  # used until the real drain has been measured in flight
     max_alt_m: float = 120.0           # above home (120 m ~ 400 ft, FAA Part 107)
+    # Altitude floor for every goto / takeoff AgriShield sends (vehicle_guard.py).
+    # GUESS: clears most Texas mesquite / live oak; there is no obstacle avoidance.
+    min_alt_m: float = 10.0
+    max_speed_ms: float = 15.0         # cap on set_speed (F450 on 4S: keep well under its limit)
     fence_margin_m: float = 50.0       # in flight, RTL beyond max_distance_m + this
     # Farm boundary as [[lat, lon], ...] (3+ points). Targets / flight more than
     # boundary_margin_m outside it are refused / sent home. Empty = no boundary.
@@ -333,6 +337,27 @@ class StorageConfig:
 
 
 @dataclass
+class KnowledgeConfig:
+    # Local feral-hog knowledge base (agrishield/knowledge). Built-in documents
+    # are always loaded; `dirs` adds the farm's own articles / field notes
+    # (default <data_dir>/knowledge, filled by `python -m agrishield.knowledge ingest`).
+    enabled: bool = True
+    dirs: list[str] = field(default_factory=list)
+    top_k: int = 3
+    drought: bool = False          # set during a drought: hogs concentrate at water
+    max_advice_lines: int = 3      # knowledge lines added to an alert
+
+
+@dataclass
+class LogConfig:
+    # Structured JSON-lines logs (jsonlog.py) under <data_dir>/logs:
+    # vision, decision, mavlink, errors.
+    structured: bool = True
+    max_mb: float = 20.0
+    folder: str = ""               # empty = <data_dir>/logs
+
+
+@dataclass
 class AppConfig:
     # true = no hardware: cameras read their sim_source, the drone is the
     # built-in simulator (or drone.sim_connection: SITL / mock autopilot).
@@ -351,6 +376,11 @@ class AppConfig:
     wall: "WallConfig" = field(default_factory=lambda: _wall_cfg())
     weather: "WeatherConfig" = field(default_factory=lambda: _weather_cfg())
     thermal: "ThermalConfig" = field(default_factory=lambda: _thermal_cfg())
+    # Autonomous patrol / intercept / deterrence for the single drone
+    # (agrishield/autonomy, off by default).
+    autonomy: "AutonomyConfig" = field(default_factory=lambda: _autonomy_cfg())
+    knowledge: KnowledgeConfig = field(default_factory=KnowledgeConfig)
+    logging: LogConfig = field(default_factory=LogConfig)
     # Multi-drone fleet (agrishield/fleet). Kept as the raw mapping here and
     # parsed by agrishield.fleet.config (see fleet.example.yaml).
     fleet: dict = field(default_factory=dict)
@@ -378,6 +408,11 @@ def _wall_cfg():
 def _weather_cfg():
     from .weather import WeatherConfig
     return WeatherConfig()
+
+
+def _autonomy_cfg():
+    from .autonomy.config import AutonomyConfig
+    return AutonomyConfig()
 
 
 def _thermal_cfg():
@@ -420,6 +455,8 @@ _NESTED = {
     "NotifyConfig": NotifyConfig,
     "WebConfig": WebConfig,
     "StorageConfig": StorageConfig,
+    "KnowledgeConfig": KnowledgeConfig,
+    "LogConfig": LogConfig,
 }
 
 
@@ -432,6 +469,9 @@ def _nested(name: str):
     if name in ("WeatherConfig", "WeatherLimits"):
         from . import weather
         return getattr(weather, name)
+    if name == "AutonomyConfig":
+        from .autonomy.config import AutonomyConfig
+        return AutonomyConfig
     if name == "ThermalConfig":
         from .thermal import ThermalConfig
         return ThermalConfig
@@ -603,6 +643,23 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
     if cfg.safety.boundary:
         if len(cfg.safety.boundary) < 3 or any(len(p) != 2 for p in cfg.safety.boundary):
             raise ConfigError("safety.boundary: give at least 3 points, each [lat, lon]")
+    a, sf = cfg.autonomy, cfg.safety
+    if not sf.min_alt_m < sf.max_alt_m:
+        raise ConfigError("safety.min_alt_m must be below safety.max_alt_m")
+    if a.enabled:
+        if not sf.min_alt_m <= a.min_alt_m <= sf.max_alt_m:
+            raise ConfigError("autonomy.min_alt_m must be between safety.min_alt_m and safety.max_alt_m")
+        for key in ("intercept_alt_m", "track_alt_m", "deter_alt_m", "patrol_alt_m"):
+            if getattr(a, key) < a.min_alt_m:
+                raise ConfigError(f"autonomy.{key} is below autonomy.min_alt_m")
+        if a.engage_min_conf < sf.min_dispatch_conf:
+            raise ConfigError("autonomy.engage_min_conf cannot be below safety.min_dispatch_conf")
+        if any(len(pt) != 2 for pt in a.patrol_points):
+            raise ConfigError("autonomy.patrol_points: each point is [lat, lon]")
+        if any(len(z) < 3 or any(len(pt) != 2 for pt in z) for z in a.protected_zones):
+            raise ConfigError("autonomy.protected_zones: each zone needs 3+ [lat, lon] points")
+        if cfg.fleet_config() is not None:
+            raise ConfigError("autonomy is the single-drone loop; with fleet.enabled the fleet herds instead")
     if cfg.detector.enhance not in ("auto", "off"):
         raise ConfigError("detector.enhance must be 'auto' or 'off'")
     if cfg.detector.analysis_fps <= 0:

@@ -88,7 +88,7 @@ def test_same_config_runs_on_the_bench_and_on_the_drone(tmp_path, monkeypatch):
     from agrishield.vehicle_sim import SimVehicle
 
     app = AgriShield(cfg, detector_factory=lambda: None)
-    assert isinstance(app.vehicle, SimVehicle)                 # no COM port opened in simulation
+    assert isinstance(app.vehicle.inner, SimVehicle)           # no COM port opened in simulation (guard-wrapped)
     assert app.status()["simulation"] is True
 
     monkeypatch.setenv("SIMULATION_MODE", "false")            # flip the one switch: real hardware

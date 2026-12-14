@@ -23,11 +23,14 @@ from .dataset import DatasetRecorder
 from .detector import Detection, Detector, hog_label
 from .events import EventStore, Notifier
 from .failsafe import FailsafeEvent, FailsafeMonitor
+from . import jsonlog
+from .autonomy.states import of_mission
 from .geo import haversine_m, metres_per_pixel_air, object_height_m, project_from_air, project_to_ground
 from .mission import Mission, MissionRunner, MissionTarget
 from .thermal import ThermalBlobDetector
 from .threat import ThreatAnalyzer, ThreatEvent
 from .vehicle import Vehicle
+from .vehicle_guard import GuardedVehicle
 from .wall import VirtualWall, WallEvent
 from .weather import WeatherGate
 
@@ -37,6 +40,11 @@ MISSION_STATE_AR = {
     "launching": "الدرون يقلع",
     "transit": "الدرون في الطريق إلى الهدف",
     "on_station": "الدرون فوق الهدف ويراقب",
+    "patrol": "الدرون في دورية",
+    "autonomous_intercept": "اعتراض ذاتي: الدرون متجه خلف القطيع",
+    "target_verify": "الدرون يتحقق من الهدف ويتتبعه",
+    "deterrence": "الدرون يدفع القطيع خارج المزرعة",
+    "search": "الدرون يبحث عن القطيع حول آخر موقع",
     "returning": "الدرون يعود إلى نقطة الإقلاع",
     "completed": "انتهت المهمة",
     "cancelled": "أُلغيت المهمة",
@@ -263,6 +271,15 @@ class CameraPipeline:
             self.last_rejected = rejected
             self.history.append((frame.timestamp, list(dets) + list(rejected)))
             self.frames_analysed += 1
+            if dets or rejected:
+                jsonlog.log_event(
+                    "vision", "frame", camera=self.cfg.name, source=self.cfg.kind, mount=self.cfg.mount,
+                    frame=frame.index, frame_ts=round(frame.timestamp, 3),
+                    infer_ms=round((time.monotonic() - started) * 1000, 1),
+                    scene=self.scene.kind if self.scene else None,
+                    dets=[{"label": d.label, "conf": round(d.confidence, 3), "track": d.track_id,
+                           "box": [round(d.x1, 3), round(d.y1, 3), round(d.x2, 3), round(d.y2, 3)]} for d in dets],
+                    rejected=len(rejected))
             events = self.analyzer.update(dets, frame.timestamp, degraded=bool(self.scene and self.scene.degraded))
             annotated = self._annotate(image, dets, rejected)
             ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
@@ -331,6 +348,8 @@ class AgriShield:
         self.cfg = cfg
         self.watch = cfg.watch_map()
         self.started_at = time.time()
+        if cfg.logging.structured:
+            jsonlog.configure(cfg.logging.folder or f"{cfg.storage.data_dir}/logs", cfg.logging.max_mb)
         self.store = EventStore(cfg.storage.data_dir, cfg.storage.keep_events,
                                 keep_snapshot_days=cfg.storage.keep_snapshot_days,
                                 max_log_mb=cfg.storage.max_log_mb)
@@ -351,10 +370,14 @@ class AgriShield:
             self.vehicle = None
         else:
             self.vehicle = vehicle if vehicle is not None else self._build_vehicle()
+            # Every command to the drone goes through the flight wrapper's hard limits.
+            if self.vehicle is not None and not isinstance(self.vehicle, GuardedVehicle):
+                self.vehicle = GuardedVehicle(self.vehicle, cfg.safety)
         self.missions: MissionRunner | None = None
         self.failsafe: FailsafeMonitor | None = None
         if self.vehicle is not None:
-            self.missions = MissionRunner(self.vehicle, cfg.drone, cfg.safety, self._on_mission, time_scale)
+            self.missions = MissionRunner(self.vehicle, cfg.drone, cfg.safety, self._on_mission, time_scale,
+                                          autonomy=cfg.autonomy)
             self.failsafe = FailsafeMonitor(
                 self.vehicle, cfg.safety, cfg.drone.cruise_speed_ms, self._on_failsafe,
                 mission_active=lambda: bool(self.missions and self.missions.busy), time_scale=time_scale,
@@ -377,6 +400,18 @@ class AgriShield:
         self.verifications: list[Verification] = []
         self._verify_ids = itertools.count(1)
         self._stop = threading.Event()
+        self.advisor = None
+        if cfg.knowledge.enabled:
+            try:
+                from .knowledge import Advisor, KnowledgeBase
+
+                kb = KnowledgeBase(list(cfg.knowledge.dirs) + [f"{cfg.storage.data_dir}/knowledge"])
+                for err in kb.errors:
+                    log.warning("knowledge base: %s", err)
+                self.advisor = Advisor(kb, top_k=cfg.knowledge.top_k)
+            except Exception:
+                log.exception("knowledge base failed to load: alerts go out without it")
+        self.last_advice: dict | None = None
 
     def _factory_for(self, p: "CameraPipeline", default: DetectorFactory, cache_dir: str, custom: bool):
         c = p.cfg
@@ -470,6 +505,7 @@ class AgriShield:
         now = time.time()
         if cam.cfg.mount == "drone":
             self._check_verifications(cam, dets)
+            self._pursuit_from_drone(cam, dets)
         elif self.wall.active:
             for d in dets:
                 tr = cam.analyzer.tracks.get(d.track_id) if d.track_id is not None else None
@@ -490,8 +526,25 @@ class AgriShield:
             if d.track_id == key[1]:
                 loc = cam.locate(d)
                 if loc:
-                    self.missions.update_target(loc[0], loc[1])
+                    self.missions.update_target(loc[0], loc[1], d.confidence, cam.cfg.name)
                 return
+
+    def _pursuit_from_drone(self, cam: CameraPipeline, dets: list[Detection]) -> None:
+        """While pursuing, the drone's own camera keeps the herd position fresh."""
+        cur = self.missions.current if self.missions else None
+        if cur is None or cur.mode != "pursue":
+            return
+        best = None
+        for d in dets:
+            wc = self.watch.get(d.label)
+            if wc is None or wc.response != "herd" or d.confidence < self.cfg.threat.verify_min_conf:
+                continue
+            if best is None or d.confidence > best.confidence:
+                best = d
+        if best is not None:
+            loc = cam.locate(best)
+            if loc is not None:
+                self.missions.update_target(loc[0], loc[1], best.confidence, cam.cfg.name)
 
     def _update_herd(self, cam: CameraPipeline, dets: list[Detection]) -> None:
         """Fresh hog positions keep the fleet's herding formation on the herd."""
@@ -525,6 +578,15 @@ class AgriShield:
                     scene=cam.scene.kind if cam.scene else None)
         if cam.cfg.confirm_only:
             return   # a thermal camera that only answers optical cameras' questions
+        if cam.cfg.mount == "drone" and ev.kind == "dispatch" and self._autonomous_hog(ev.label):
+            cur = self.missions.current if self.missions else None
+            if cur is not None and cur.state == "patrol":
+                # The patrolling drone saw it itself: go straight to intercept.
+                loc = cam.locate(ev.detection)
+                if loc is not None:
+                    self._engage(cam, ev, loc, image, dict(camera=cam.cfg.name, label=ev.label, name=ev.display,
+                                                           track_id=ev.track_id), "")
+                return
         if cam.cfg.mount == "drone" and ev.kind in ("dispatch", "verify") and not cam.cfg.confirm_with:
             return   # the drone camera is already there: its sightings confirm (see _check_verifications)
         if ev.kind == "verify" and cam.cfg.confirm_with:
@@ -581,6 +643,9 @@ class AgriShield:
                 msg = f"لا يمكن إرسال الدرون: الكاميرا {cam.cfg.name} بدون إحداثيات (lat/lon)"
                 self.notifier.send(self.store.add("dispatch_refused", msg, image=image, **base))
             return
+        if self._autonomous_hog(ev.label):
+            self._engage(cam, ev, loc, image, base, dist_txt)
+            return
         target = MissionTarget(loc[0], loc[1], f"{ev.display} #{ev.track_id}", cam.cfg.name,
                                confidence=ev.confidence)
         verdict = self._weather_verdict()
@@ -608,6 +673,98 @@ class AgriShield:
             msg = f"لم يُرسل الدرون: {reason}"
             self.notifier.send(self.store.add("dispatch_refused", msg, image=image, reason=reason, **base))
 
+    # ── Autonomous engagement (single drone) ──────────────────────────────────
+
+    def _autonomous_hog(self, label: str) -> bool:
+        wc = self.watch.get(label)
+        return (self.cfg.autonomy.enabled and self.missions is not None and wc is not None
+                and wc.response == "herd")
+
+    def _engage(self, cam: CameraPipeline, ev: ThreatEvent, loc, image, base: dict, dist_txt: str) -> None:
+        """A confirmed hog: launch (or re-task) the drone into the pursuit loop
+        straight away. Nobody has to press anything; the owner is told, and the
+        knowledge-base advice follows on a worker thread so it never delays the
+        flight."""
+        thermal = ev.reason == "thermal confirmed"
+        gate = max(self.cfg.autonomy.engage_min_conf, self.cfg.safety.min_dispatch_conf)
+        jsonlog.log_event("decision", "engage_gate", camera=cam.cfg.name, track=ev.track_id, label=ev.label,
+                          confidence=round(ev.confidence, 3), thermal_confirmed=thermal, gate=gate,
+                          passed=thermal or ev.confidence >= gate)
+        if not thermal and ev.confidence < gate:
+            return   # not sure enough to fly on our own: the verify / thermal path handles it
+        verdict = self._weather_verdict()
+        if not verdict.can_launch:
+            if not self._throttled(("weather", cam.cfg.name), 900):
+                msg = f"⛈️ الدرون لم يُرسل بسبب الطقس ({'; '.join(verdict.reasons)}). الكاميرات تواصل المراقبة - {ev.display}"
+                self.notifier.send(self.store.add("dispatch_refused", msg, image=image, reason="weather", **base))
+            return
+        target = MissionTarget(loc[0], loc[1], f"{ev.display} #{ev.track_id}", cam.cfg.name,
+                               confidence=ev.confidence, mode="pursue",
+                               confirmed_by="thermal" if thermal else ("drone" if cam.cfg.mount == "drone" else "optical"))
+        ok, reason, mission = self.missions.request(target)
+        if not ok:
+            tr = cam.analyzer.tracks.get(ev.track_id)
+            if tr is not None:
+                tr.dispatch_requested = False
+            if not (self.missions.busy or self.missions.cooldown_remaining() > 0) \
+                    and not self._throttled(("refused", re.sub(r"\d+", "#", reason)), 300):
+                self.notifier.send(self.store.add("dispatch_refused", f"لم يُرسل الدرون: {reason}", image=image,
+                                                  reason=reason, **base))
+            return
+        with self._lock:
+            self._mission_track = (cam.cfg.name, ev.track_id) if cam.cfg.mount != "drone" else None
+        group = sum(1 for t in cam.analyzer.active_tracks() if t.label == ev.label) or 1
+        how = {"thermal": "تأكيد حراري", "drone": "كاميرا الدرون"}.get(target.confirmed_by, "تأكيد بصري")
+        msg = (f"🚁 مطاردة ذاتية: الدرون انطلق نحو {ev.display}{dist_txt} ({how}، ثقة {ev.confidence:.0%}) - "
+               f"{cam.cfg.name}. الريموت يستطيع استلام التحكم في أي لحظة")
+        self.notifier.send(self.store.add("dispatch", msg, image=image, mission_id=mission.id, autonomous=True,
+                                          confirmed_by=target.confirmed_by, group=group, **base))
+        if self.advisor is not None:
+            threading.Thread(target=self._advise, args=(mission.id, ev, loc, group, thermal),
+                             name="knowledge-advice", daemon=True).start()
+
+    def _advise(self, mission_id: int, ev: ThreatEvent, loc, group: int, thermal: bool) -> None:
+        """Knowledge-base context for the alert (runs off the flight loop)."""
+        try:
+            from .knowledge import Context
+
+            temps = [o.get("temp_c") for o in self.weather.status().get("observations", []) if o.get("temp_c") is not None]
+            week = time.time() - 7 * 86400
+            # Earlier hog dispatches near here this week (this one excluded).
+            visits = sum(1 for e in self.store.recent(500)
+                         if e.get("kind") == "dispatch" and e.get("time", 0) >= week
+                         and e.get("mission_id") != mission_id and e.get("target_lat") is not None
+                         and haversine_m(e["target_lat"], e["target_lon"], loc[0], loc[1]) < 200)
+            ctx = Context.now(label=ev.label, group_size=group, temp_c=max(temps) if temps else None,
+                              thermal_confirmed=thermal, drought=self.cfg.knowledge.drought,
+                              visits_7d=visits, confidence=ev.confidence)
+            adv = self.advisor.advise(ctx)
+            applied = self.missions.tune(**adv.tuning) if adv.tuning and self.missions else None
+            self.last_advice = {"mission_id": mission_id, **adv.to_dict(), "applied": applied}
+            jsonlog.log_event("decision", "rag_advice", mission=mission_id, context=dataclasses.asdict(ctx),
+                              rules=adv.rules, priority=adv.priority, tuning=adv.tuning, applied=applied,
+                              citations=[c["id"] for c in adv.citations],
+                              passages=[f"{x['doc']}#{x['heading']}" for x in adv.passages])
+            text = adv.message(self.cfg.knowledge.max_advice_lines)
+            if text:
+                self.notifier.send(self.store.add("knowledge", f"📖 {ev.display}:\n{text}", mission_id=mission_id,
+                                                  priority=adv.priority, rules=adv.rules,
+                                                  citations=adv.citations))
+        except Exception:
+            log.exception("knowledge advice failed (the drone is unaffected)")
+
+    def start_patrol(self) -> tuple[bool, str]:
+        if self.missions is None:
+            return False, "الدرون غير مفعّل"
+        pts = self.cfg.autonomy.patrol_points
+        if not pts:
+            return False, "لا توجد نقاط دورية (autonomy.patrol_points)"
+        ok, reason, mission = self.missions.request(
+            MissionTarget(pts[0][0], pts[0][1], "دورية", "patrol", mode="patrol"), manual=True)
+        if ok:
+            self.store.add("dispatch", "🛰️ بدأت الدورية الذاتية", mission_id=mission.id)
+        return ok, reason
+
     # ── Optical -> thermal confirmation ───────────────────────────────────────
 
     def _thermal_check(self, cam: CameraPipeline, thermal: CameraPipeline, ev: ThreatEvent, image) -> None:
@@ -622,6 +779,8 @@ class AgriShield:
             verdict, why = "unavailable", "thermal check error"
         base = dict(camera=cam.cfg.name, thermal=thermal.cfg.name, label=ev.label, name=ev.display,
                     track_id=ev.track_id, confidence=round(ev.confidence, 3), result=verdict, reason=why)
+        jsonlog.log_event("vision", "source_switch", frm=cam.cfg.name, to=thermal.cfg.name, why=ev.reason,
+                          optical_conf=round(ev.confidence, 3), track=ev.track_id, verdict=verdict, detail=why)
         tr = cam.analyzer.tracks.get(ev.track_id)
         if verdict == "confirmed":
             self.notifier.send(self.store.add(
@@ -1016,6 +1175,14 @@ class AgriShield:
             return self.fleet.recall_all("operator recall from the dashboard")
         return bool(self.missions and self.missions.recall())
 
+    def behaviour_state(self) -> str:
+        cur = self.missions.current if self.missions else None
+        t = self.vehicle.telemetry() if self.vehicle is not None else None
+        fs = bool(cur and cur.state == "returning" and self.failsafe and self.failsafe.events
+                  and self.failsafe.events[0].action != "none")
+        return of_mission(cur.state if cur else None, rc_override=bool(t and t.rc_override and t.armed),
+                          failsafe_active=fs).name
+
     def status(self) -> dict:
         drone = None
         if self.vehicle is not None:
@@ -1026,7 +1193,11 @@ class AgriShield:
             "cameras": [p.status() for p in self.pipelines],
             "drone": drone,
             "missions": self.missions.status() if self.missions else None,
+            "state": self.behaviour_state(),
             "failsafe": self.failsafe.status() if self.failsafe else None,
+            "knowledge": {"enabled": self.advisor is not None,
+                          **(self.advisor.kb.stats() if self.advisor else {}), "last_advice": self.last_advice},
+            "logs": jsonlog.stats(),
             "notify": self.notifier.enabled,
             "wall": self.wall.status(),
             "weather": self.weather.status(),
