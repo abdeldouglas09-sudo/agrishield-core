@@ -214,9 +214,9 @@ class FakeAutopilot:
             dz = talt - self.alt
             self.alt += math.copysign(min(abs(dz), 3.0 * step), dz)
             if self.mode in (COPTER_MODES["RTL"], COPTER_MODES["LAND"]) and dist < 1 and self.alt <= 0.05:
+                # ArduCopter disarms after an RTL / LAND touchdown and stays in that mode.
                 self.alt = 0
                 self.armed = False
-                self.mode = COPTER_MODES["LOITER"]
                 self.target = None
 
 

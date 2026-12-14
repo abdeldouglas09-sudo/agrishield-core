@@ -78,7 +78,8 @@ class CameraPipeline:
     def __init__(self, app: "AgriShield", cam: CameraConfig, detector_factory: DetectorFactory):
         self.app = app
         self.cfg = cam
-        self.reader = CameraReader(cam.name, cam.resolved_source(getattr(app.cfg, "simulation", False)))
+        self.reader = CameraReader(cam.name, cam.resolved_source(getattr(app.cfg, "simulation", False)),
+                                   size=tuple(cam.capture_size) if getattr(cam, "capture_size", None) else None)
         self.detector_factory = detector_factory
         self.detector: Detector | None = None
         self.analyzer = ThreatAnalyzer(app.cfg.threat, app.watch, app.cfg.safety.min_dispatch_conf)

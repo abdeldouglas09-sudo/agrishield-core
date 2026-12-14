@@ -30,6 +30,7 @@ cameras:
   - name: "Optical (5.8 GHz)"
     source: "${OPTICAL_CAMERA}"
     sim_source: "${SIM_OPTICAL}"  # a test video, an image, or "0" = the laptop webcam
+    capture_size: [720, 480]      # the receiver's native size
     mount: drone                  # position/height/heading come from drone telemetry
     tilt_deg: 30                  # camera pitch below the horizon (90 = straight down)
     hfov_deg: 100                 # GUESS for the KC04 lens; measure it

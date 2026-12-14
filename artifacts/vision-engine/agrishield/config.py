@@ -96,6 +96,9 @@ class CameraConfig:
     # On the thermal camera: only analysed when an optical camera asks
     # (saves CPU), and never raises alerts of its own.
     confirm_only: bool = False
+    # USB / UVC devices only: ask for this capture size, e.g. [720, 480] for a
+    # 5.8 GHz analog receiver. Empty = the device default.
+    capture_size: list[int] = field(default_factory=list)
 
     @property
     def aim_known(self) -> bool:
@@ -571,6 +574,8 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
                 raise ConfigError(f"camera '{cam.name}': confirm_with '{cam.confirm_with}' is not another camera")
             if partner.kind != "thermal":
                 raise ConfigError(f"camera '{cam.name}': confirm_with must name a thermal camera (kind: thermal)")
+        if cam.capture_size and (len(cam.capture_size) != 2 or min(cam.capture_size) <= 0):
+            raise ConfigError(f"camera '{cam.name}': capture_size must be [width, height]")
         if not 0 < cam.confirm_tolerance <= 1:
             raise ConfigError(f"camera '{cam.name}': confirm_tolerance must be in (0, 1]")
     if cfg.drone.type not in ("sim", "mavlink", "off"):

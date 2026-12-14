@@ -4,7 +4,7 @@ import { droneStatusTable, droneCommandsTable } from "@workspace/db";
 import { desc, eq } from "drizzle-orm";
 import { SendDroneCommandBody } from "@workspace/api-zod";
 import { simController } from "../lib/sim-controller";
-import { FlightEngineError, trackingModeFor, type EngineCommand } from "../lib/flight-engine";
+import { FlightEngineError, trackingModeFor, type EngineCommand, type FleetCommand } from "../lib/flight-engine";
 import { logger } from "../lib/logger";
 
 // ─── Drone routes ─────────────────────────────────────────────────────────────
@@ -151,6 +151,41 @@ router.post("/commands", async (req, res) => {
     .returning();
   void simController.engine.poll();
   res.json(row);
+});
+
+// ─── Fleet (up to 4 drones, run by the Python engine) ─────────────────────────
+
+const FLEET_COMMANDS = new Set<FleetCommand>(["recall_all", "resume", "patrol_now", "rtl", "land", "hold", "clear_fault"]);
+const PER_DRONE = new Set<FleetCommand>(["rtl", "land", "hold", "clear_fault"]);
+
+router.get("/fleet", (_req, res) => {
+  const engine = simController.engine;
+  const fleet = engine.reachable ? (engine.lastStatus?.fleet ?? null) : null;
+  res.json({ engineReachable: engine.reachable, enabled: fleet != null, fleet });
+});
+
+router.post("/fleet/command", async (req, res) => {
+  const body = (req.body ?? {}) as { command?: unknown; drone?: unknown };
+  const command = typeof body.command === "string" ? (body.command as FleetCommand) : null;
+  const drone = typeof body.drone === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(body.drone) ? body.drone : undefined;
+  if (!command || !FLEET_COMMANDS.has(command)) {
+    res.status(400).json({ error: `Unknown fleet command. Use ${[...FLEET_COMMANDS].join(", ")}.` });
+    return;
+  }
+  if (PER_DRONE.has(command) && !drone) {
+    res.status(400).json({ error: `"${command}" needs a drone id.` });
+    return;
+  }
+  try {
+    const out = await simController.engine.fleetCommand(command, drone);
+    void simController.engine.poll();
+    res.json(out);
+  } catch (err) {
+    const status = err instanceof FlightEngineError ? (err.status === 409 ? 409 : 502) : 502;
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.warn({ command, drone, err: msg }, "Fleet command failed");
+    res.status(status).json({ error: msg });
+  }
 });
 
 router.get("/commands/history", async (_req, res) => {

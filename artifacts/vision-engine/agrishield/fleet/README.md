@@ -2,8 +2,10 @@
 
 First version. Pure Python on the shared `Vehicle` interface, so the same
 `FleetCoordinator` drives the stepped simulator, the threaded `SimVehicle`
-and real ArduPilot drones over MAVLink. Not yet wired into `app.py` or the
-dashboard.
+and real ArduPilot drones over MAVLink. In the running system set
+`fleet.enabled: true` (see fleet.example.yaml): cameras hand confirmed hogs and
+unsure sightings to the fleet, the local dashboard shows a fleet panel, and
+`/api/fleet` serves status and operator commands.
 
 ```
 python -m agrishield.fleet.demo                          # 5,000-acre sample ranch
@@ -61,7 +63,6 @@ check (or ArduPilot terrain following / rangefinder) before field use.
 
 ## Not done yet
 
-- Hooking `FleetCoordinator` into `app.py` (cameras -> engage_herd) and the web API.
 - Per-sector charging pads (all drones currently share one home pad).
 - Several drones on one radio link: needs `target_sysid` in vehicle_mavlink (other thread).
 - Per-drone safety uses `agrishield.failsafe.check()` (critical LAND, geofence, RTL floor) as a backstop under the fleet handover thresholds.

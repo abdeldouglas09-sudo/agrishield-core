@@ -109,6 +109,7 @@ class MavlinkVehicle(Vehicle):
         self._target_component = 1
         self._streams_requested = False
         self._home_requested_at = 0.0
+        self._home_refresh_at: float | None = None   # re-read home after arming (ArduPilot resets it then)
         self._requested_mode: tuple[str, float] | None = None
         self._reconnects = 0
         self._other_systems: set[int] = set()
@@ -418,13 +419,28 @@ class MavlinkVehicle(Vehicle):
             except Exception as exc:
                 log.debug("heartbeat send failed: %s", exc)
 
+    def _is_radio(self) -> bool:
+        """A serial telemetry radio (e.g. LR900-F 915 MHz LoRa at 57600 baud): a few
+        kB/s in both directions, so ask only for what we use."""
+        c = self.connection.lower()
+        return not any(c.startswith(p) for p in ("udp", "tcp"))
+
     def _request_streams(self) -> None:
-        with self._send_lock:
-            self.master.mav.request_data_stream_send(
-                self._target_system, self._target_component, mavlink.MAV_DATA_STREAM_ALL, 4, 1
-            )
+        radio = self._is_radio()
+        if radio:
+            # Asking for MAV_DATA_STREAM_ALL would flood a LoRa link with IMU /
+            # attitude messages and delay COMMAND_ACKs: only the groups we read.
+            groups = ((mavlink.MAV_DATA_STREAM_POSITION, 2), (mavlink.MAV_DATA_STREAM_EXTENDED_STATUS, 1),
+                      (mavlink.MAV_DATA_STREAM_EXTRA2, 1))
+        else:
+            groups = ((mavlink.MAV_DATA_STREAM_ALL, 4),)
+        for stream, hz in groups:
+            with self._send_lock:
+                self.master.mav.request_data_stream_send(self._target_system, self._target_component, stream, hz, 1)
         # GLOBAL_POSITION_INT, SYS_STATUS, GPS_RAW_INT, VFR_HUD, BATTERY_STATUS, EXTENDED_SYS_STATE, WIND
-        for msg_id, hz in ((33, 4), (1, 1), (24, 1), (74, 4), (147, 1), (245, 1), (168, 1)):
+        rates = ((33, 2), (1, 1), (24, 1), (74, 1), (147, 0.5), (245, 1), (168, 0.5)) if radio else \
+            ((33, 4), (1, 1), (24, 1), (74, 4), (147, 1), (245, 1), (168, 1))
+        for msg_id, hz in rates:
             with self._send_lock:
                 self.master.mav.command_long_send(
                     self._target_system, self._target_component,
@@ -492,8 +508,11 @@ class MavlinkVehicle(Vehicle):
             mode = mavutil.mode_string_v10(msg).upper()
             with self._state_lock:
                 prev_mode = self._t.mode
+                was_armed = self._t.armed
                 self._t.sysid = src
                 self._t.armed = bool(msg.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+                if self._t.armed and not was_armed:
+                    self._home_refresh_at = now + 2.0
                 self._t.mode = mode
                 if mode != prev_mode:
                     req = self._requested_mode
@@ -509,8 +528,10 @@ class MavlinkVehicle(Vehicle):
             if not self._streams_requested:
                 self._streams_requested = True
                 self._request_streams()
-            if self._t.home_lat is None and now - self._home_requested_at > 5:
+            refresh = self._home_refresh_at is not None and now >= self._home_refresh_at
+            if (self._t.home_lat is None and now - self._home_requested_at > 5) or refresh:
                 self._home_requested_at = now
+                self._home_refresh_at = None
                 self._request_home()
             return
 
