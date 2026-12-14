@@ -36,6 +36,8 @@
   .ev .t { color:var(--muted); font-size:11px; }
   .ev.dispatch .m, .ev.approaching .m { color:var(--warn); font-weight:600; }
   .ev.dispatch_refused .m { color:var(--bad); }
+  .ev.thermal_confirmed .m { color:var(--warn); font-weight:600; }
+  .ev.thermal_rejected .m { color:var(--muted); }
   .side { display:flex; flex-direction:column; gap:16px; }
   .mission { font-size:14px; }
   .mission .state { font-size:16px; font-weight:600; margin-bottom:6px; }
@@ -56,7 +58,8 @@
 <body>
 <header>
   <div><h1>🛡️ AgriShield</h1><div class="sub">كاميرات ← تحليل بالذكاء الاصطناعي ← درون</div></div>
-  <div id="uptime" class="sub"></div>
+  <div><span id="sim-banner" class="pill warn" style="display:none">🧪 وضع المحاكاة: لا يوجد عتاد حقيقي</span>
+    <span id="uptime" class="sub"></span></div>
 </header>
 <main>
   <section class="cams" id="cams"></section>
@@ -194,12 +197,15 @@ function renderStatus(s) {
   if (!camsBuilt) buildCams(s.cameras);
   const h = Math.floor(s.uptime_s / 3600), m = Math.floor(s.uptime_s % 3600 / 60);
   $("uptime").textContent = `يعمل منذ ${h}س ${m}د`;
+  $("sim-banner").style.display = s.simulation ? "" : "none";
   s.cameras.forEach((c, i) => {
     const meta = $("cam-meta-" + i); if (!meta) return;
     meta.innerHTML = `
       <span class="pill ${c.connected ? "ok" : "bad"}">${c.connected ? "متصلة" : "غير متصلة"}</span>
       <span>كاميرا ${c.fps} fps</span><span>تحليل ${c.analysis_fps} fps</span>
       ${c.resolution ? `<span>${c.resolution[0]}×${c.resolution[1]}</span>` : ""}
+      ${c.kind === "thermal" ? `<span class="pill">حرارية${c.standby ? " · بانتظار طلب تحقق" : " · تحلّل الآن"}</span>` : ""}
+      ${c.confirm_with ? `<span class="pill">التأكيد: ${esc(c.confirm_with)}</span>` : ""}
       ${c.located ? "" : `<span class="pill warn">بدون إحداثيات: لا يمكن إرسال الدرون</span>`}
       ${c.error ? `<span class="pill bad">${esc(c.error)}</span>` : ""}
       ${c.detector_error ? `<span class="pill bad">${esc(c.detector_error)}</span>` : ""}`;

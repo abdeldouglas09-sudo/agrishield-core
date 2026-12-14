@@ -124,12 +124,13 @@ class ThermalBlobDetector:
                     kinds[i] = (self.hog, c.sounder_conf)
 
         out = []
-        for (x, y, bw, bh, *_rest), (label, conf) in zip(blobs, kinds):
-            if label == "livestock":
-                label = ANIMAL_LABEL
+        for (x, y, bw, bh, *_rest), (kind, conf) in zip(blobs, kinds):
+            # Livestock-sized blobs are reported as "animal" (never a hog alert),
+            # but species keeps "livestock" so an optical->thermal check can tell.
+            label = ANIMAL_LABEL if kind == "livestock" else kind
             cx, cy = (x + bw / 2) / w, (y + bh / 2) / h
             out.append(Detection(label, conf, x / w, y / h, (x + bw) / w, (y + bh) / h,
-                                 self._track(cx, cy), stage1="thermal", species=label))
+                                 self._track(cx, cy), stage1="thermal", species=kind))
         return out
 
     def _track(self, cx: float, cy: float) -> int:

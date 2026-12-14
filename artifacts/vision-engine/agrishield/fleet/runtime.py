@@ -57,13 +57,14 @@ KIND_AR = {
 }
 
 
-def build_vehicles(cfg: FleetConfig) -> dict[str, Vehicle]:
-    """One Vehicle per fleet.drones entry; none listed = max_drones simulated drones."""
+def build_vehicles(cfg: FleetConfig, simulation: bool = False) -> dict[str, Vehicle]:
+    """One Vehicle per fleet.drones entry; none listed = max_drones simulated drones.
+    In simulation mode every drone is simulated."""
     drones = list(cfg.drones) or [FleetDrone(f"D{i + 1}") for i in range(cfg.max_drones)]
     home_lat, home_lon = fleet_home(cfg)
     out: dict[str, Vehicle] = {}
     for d in drones:
-        if d.type == "mavlink":
+        if d.type == "mavlink" and not simulation:
             from ..vehicle_mavlink import MavlinkVehicle
 
             out[d.id] = MavlinkVehicle(d.connection, d.baud, target_sysid=d.target_sysid,
@@ -78,9 +79,9 @@ def build_vehicles(cfg: FleetConfig) -> dict[str, Vehicle]:
 
 class FleetRuntime:
     def __init__(self, cfg: FleetConfig, *, weather=None, vehicles: dict[str, Vehicle] | None = None,
-                 on_event: Callable[[dict], None] | None = None):
+                 on_event: Callable[[dict], None] | None = None, simulation: bool = False):
         self.cfg = cfg
-        self.vehicles = vehicles if vehicles is not None else build_vehicles(cfg)
+        self.vehicles = vehicles if vehicles is not None else build_vehicles(cfg, simulation)
         self._on_event_cb = on_event
         self.coord = FleetCoordinator(dict(self.vehicles), cfg, on_event=self._on_event, weather=weather)
         self._thread: threading.Thread | None = None

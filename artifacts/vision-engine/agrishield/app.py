@@ -13,6 +13,7 @@ import numpy as np
 
 import dataclasses
 import itertools
+from collections import deque
 from dataclasses import dataclass, field
 
 from .camera import CameraReader
@@ -77,7 +78,7 @@ class CameraPipeline:
     def __init__(self, app: "AgriShield", cam: CameraConfig, detector_factory: DetectorFactory):
         self.app = app
         self.cfg = cam
-        self.reader = CameraReader(cam.name, cam.resolved_source())
+        self.reader = CameraReader(cam.name, cam.resolved_source(getattr(app.cfg, "simulation", False)))
         self.detector_factory = detector_factory
         self.detector: Detector | None = None
         self.analyzer = ThreatAnalyzer(app.cfg.threat, app.watch, app.cfg.safety.min_dispatch_conf)
@@ -92,6 +93,16 @@ class CameraPipeline:
         self.error: str | None = None
         self.frames_analysed = 0
         self.scene: Scene | None = None
+        # (frame time, detections incl. rejected) for the optical -> thermal check
+        self.history: deque[tuple[float, list[Detection]]] = deque(maxlen=60)
+        self.wake_until = 0.0     # confirm_only cameras analyse only until then
+
+    def wake(self, seconds: float) -> None:
+        self.wake_until = max(self.wake_until, time.time() + seconds)
+
+    @property
+    def standby(self) -> bool:
+        return self.cfg.confirm_only and time.time() > self.wake_until
 
     def start(self) -> None:
         self.reader.start()
@@ -119,6 +130,8 @@ class CameraPipeline:
                 "aim_known": self.cfg.aim_known,
                 "kind": self.cfg.kind,
                 "mount": self.cfg.mount,
+                "confirm_with": self.cfg.confirm_with or None,
+                "standby": self.standby,
                 "scene": self.scene.to_dict() if self.scene else None,
                 "ignored": [
                     {"label": d.label, "reason": d.rejected, "confidence": round(d.confidence, 2),
@@ -221,6 +234,15 @@ class CameraPipeline:
                 continue
             last_index = frame.index
             image = frame.image
+            if self.standby:
+                # Thermal confirm-only camera: show the live picture, skip the detector.
+                if frame.index % 10 == 0:
+                    ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                    if ok:
+                        with self._jpeg_lock:
+                            self._jpeg = buf.tobytes()
+                self._stop.wait(0.1)
+                continue
             if self.cfg.kind == "rgb" and self.app.cfg.detector.enhance == "auto":
                 # Night IR / dusk / fog: clean the frame up before the detector sees it.
                 image, self.scene = enhance(image)
@@ -238,6 +260,7 @@ class CameraPipeline:
             dets, rejected = self.screen(dets)
             self.last_detections = dets
             self.last_rejected = rejected
+            self.history.append((frame.timestamp, list(dets) + list(rejected)))
             self.frames_analysed += 1
             events = self.analyzer.update(dets, frame.timestamp, degraded=bool(self.scene and self.scene.degraded))
             annotated = self._annotate(image, dets, rejected)
@@ -323,7 +346,7 @@ class AgriShield:
                 log.info("fleet enabled: the single `drone:` section is ignored")
             vehicle = None
             self.fleet = FleetRuntime(fleet_cfg, weather=self.weather, vehicles=fleet_vehicles,
-                                      on_event=self._on_fleet_event)
+                                      on_event=self._on_fleet_event, simulation=cfg.simulation)
             self.vehicle = None
         else:
             self.vehicle = vehicle if vehicle is not None else self._build_vehicle()
@@ -370,7 +393,13 @@ class AgriShield:
         d = self.cfg.drone
         if d.type == "off":
             return None
-        if d.type == "mavlink":
+        if self.cfg.simulation and d.sim_connection:
+            from .vehicle_mavlink import MavlinkVehicle
+
+            log.info("simulation mode: drone over MAVLink at %s (SITL / mock autopilot)", d.sim_connection)
+            return MavlinkVehicle(d.sim_connection, d.baud, target_sysid=d.target_sysid,
+                                  source_system=d.source_system)
+        if d.type == "mavlink" and not self.cfg.simulation:
             from .vehicle_mavlink import MavlinkVehicle
 
             return MavlinkVehicle(d.connection, d.baud, target_sysid=d.target_sysid, source_system=d.source_system,
@@ -493,8 +522,16 @@ class AgriShield:
         base = dict(camera=cam.cfg.name, label=ev.label, name=ev.display, track_id=ev.track_id,
                     confidence=round(ev.confidence, 3), approaching=ev.approaching,
                     scene=cam.scene.kind if cam.scene else None)
-        if cam.cfg.mount == "drone" and ev.kind in ("dispatch", "verify"):
+        if cam.cfg.confirm_only:
+            return   # a thermal camera that only answers optical cameras' questions
+        if cam.cfg.mount == "drone" and ev.kind in ("dispatch", "verify") and not cam.cfg.confirm_with:
             return   # the drone camera is already there: its sightings confirm (see _check_verifications)
+        if ev.kind == "verify" and cam.cfg.confirm_with:
+            partner = self.pipeline(cam.cfg.confirm_with)
+            if partner is not None:
+                threading.Thread(target=self._thermal_check, args=(cam, partner, ev, image),
+                                 name=f"thermal-check-{cam.cfg.name}", daemon=True).start()
+                return
         if ev.kind == "sighting":
             raw = cam.reader.latest()   # un-annotated frame for training
             if raw is not None:
@@ -569,6 +606,86 @@ class AgriShield:
         if not self._throttled(("refused", re.sub(r"\d+", "#", reason)), 300):
             msg = f"لم يُرسل الدرون: {reason}"
             self.notifier.send(self.store.add("dispatch_refused", msg, image=image, reason=reason, **base))
+
+    # ── Optical -> thermal confirmation ───────────────────────────────────────
+
+    def _thermal_check(self, cam: CameraPipeline, thermal: CameraPipeline, ev: ThreatEvent, image) -> None:
+        """The optical camera is not sure: watch the thermal feed for a warm
+        body at the same spot. Confirmed -> act as a confirmed sighting
+        (alerts + drone). Thermal sees nothing there -> no alert, no flight.
+        Thermal not working -> the normal verify path (send the drone to look)."""
+        try:
+            verdict, why = self.thermal_verdict(cam, thermal, ev.detection)
+        except Exception:
+            log.exception("thermal check failed")
+            verdict, why = "unavailable", "thermal check error"
+        base = dict(camera=cam.cfg.name, thermal=thermal.cfg.name, label=ev.label, name=ev.display,
+                    track_id=ev.track_id, confidence=round(ev.confidence, 3), result=verdict, reason=why)
+        tr = cam.analyzer.tracks.get(ev.track_id)
+        if verdict == "confirmed":
+            self.notifier.send(self.store.add(
+                "thermal_confirmed", f"🌡️ الكاميرا الحرارية أكّدت {ev.display} ({why}) - {cam.cfg.name}",
+                image=image, **base))
+            if tr is not None:
+                tr.dispatch_requested = True
+            raw = cam.reader.latest()
+            if raw is not None:
+                self.dataset.save(raw.image, [ev.detection], tag="thermal_confirmed",
+                                  scene=cam.scene.kind if cam.scene else "day", camera=cam.cfg.name)
+            conf = max(ev.confidence, self.cfg.safety.min_dispatch_conf)
+            confirmed = dataclasses.replace(ev, kind="dispatch", confidence=conf, reason="thermal confirmed")
+            wc = self.watch.get(ev.label)
+            if wc is not None and wc.dispatch:
+                self.on_threat(cam, confirmed, image)
+            return
+        if verdict == "rejected":
+            if not self._throttled(("thermal_rejected", cam.cfg.name, ev.label), 120):
+                self.store.add("thermal_rejected",
+                               f"🌡️ الحرارية لم تجد جسماً دافئاً مكان {ev.display} ({why}): لا تنبيه ولا طيران"
+                               f" - {cam.cfg.name}", image=image, **base)
+            raw = cam.reader.latest()
+            if raw is not None:   # the most useful training example: what fooled the optical model
+                self.dataset.save(raw.image, [], tag="thermal_rejected",
+                                  scene=cam.scene.kind if cam.scene else "day", camera=cam.cfg.name)
+            if tr is not None:
+                tr.retry_after = time.time() + self.cfg.threat.verify_retry_s
+                tr.verify_requested = False    # look again later if it is still there
+            return
+        # Thermal unavailable: fall back to the drone.
+        self.store.add("thermal_unavailable", f"🌡️ الكاميرا الحرارية غير متاحة ({why}): التحقق بالدرون - "
+                       f"{cam.cfg.name}", **base)
+        loc = cam.locate(ev.detection)
+        if loc is not None and not self._verify(cam, ev.label, ev.display, loc, ev.reason or "low confidence", image):
+            self._retry_later(cam, ev.track_id, "verify")
+
+    def thermal_verdict(self, cam: CameraPipeline, thermal: CameraPipeline, det: Detection,
+                        window_s: float | None = None) -> tuple[str, str]:
+        """'confirmed' | 'rejected' | 'unavailable', with a short reason."""
+        window = self.cfg.threat.thermal_confirm_s if window_s is None else window_s
+        start = time.time()
+        thermal.wake(window + 2.0)
+        if not thermal.reader.status().get("connected"):
+            return "unavailable", "thermal camera not connected"
+        cx = (det.x1 + det.x2) / 2 + cam.cfg.confirm_offset_x
+        tol = cam.cfg.confirm_tolerance + (det.x2 - det.x1) / 2
+        analysed = 0
+        while time.time() - start < window and not self._stop.is_set():
+            time.sleep(0.1)
+        for ts, dets in list(thermal.history):
+            if ts < start - 0.5:
+                continue
+            analysed += 1
+            for t in dets:
+                tcx = (t.x1 + t.x2) / 2
+                if abs(tcx - cx) > tol:
+                    continue
+                kind = (t.species or t.label or "").lower()
+                if kind == "livestock" or (t.rejected and "too tall" in t.rejected):
+                    return "rejected", "warm body there is livestock-sized"
+                return "confirmed", f"warm body at the same spot ({t.label} {t.confidence:.0%})"
+        if analysed == 0:
+            return "unavailable", "no thermal frames analysed"
+        return "rejected", f"no warm body at that spot in {analysed} thermal frames"
 
     def _fleet_dispatch(self, cam: CameraPipeline, ev: ThreatEvent, wc, loc, image, base: dict,
                         dist_txt: str) -> None:
@@ -903,6 +1020,7 @@ class AgriShield:
         if self.vehicle is not None:
             drone = {"type": self.vehicle.kind, **self.vehicle.telemetry().to_dict()}
         return {
+            "simulation": self.cfg.simulation,
             "uptime_s": round(time.time() - self.started_at),
             "cameras": [p.status() for p in self.pipelines],
             "drone": drone,

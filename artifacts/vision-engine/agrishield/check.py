@@ -19,7 +19,7 @@ def run_check(cfg: AppConfig) -> int:
         if not cam.enabled:
             print(f"  [skip] {cam.name} (disabled)")
             continue
-        reader = CameraReader(cam.name, cam.resolved_source())
+        reader = CameraReader(cam.name, cam.resolved_source(cfg.simulation))
         reader.start()
         deadline = time.monotonic() + 15
         while reader.latest() is None and time.monotonic() < deadline:

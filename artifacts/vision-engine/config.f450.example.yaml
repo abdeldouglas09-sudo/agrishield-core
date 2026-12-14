@@ -1,0 +1,111 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  AgriShield: single F450 prototype, all AI on the ground-station laptop.
+#
+#    copy config.f450.example.yaml config.yaml      (Windows: copy ...)
+#    copy .env.example .env                          then fill in .env
+#
+#  Hardware this file is written for:
+#    Drone       F450, 2212 920KV, 1045 props, 4S 14.8 V 3300 mAh LiPo
+#    FC          CORVON / AERO SELFIE H743 V2 (STM32H743), 45A 4-in-1 ESC, ArduCopter
+#    GPS         MicoAir MG-A01 (u-blox M10, 10 Hz) + QMC5883L compass
+#    Telemetry   MicoAir LR900-F 915 MHz pair, laptop side on USB (CP2102), 57600 baud
+#    RC          RadioMaster Pocket + ELRS 2.4 GHz receiver (manual override, separate band)
+#    Optical     AKK KC04 5.8 GHz VTX + 700TVL camera on the drone, 5.8 GHz UVC
+#                OTG receiver on the laptop (a plain webcam, 720x480)
+#    Thermal     USB UVC thermal camera on the laptop
+#
+#  Every port, camera index and threshold lives here or in .env. Switching
+#  between the bench and the real drone is ONE line in .env:
+#    SIMULATION_MODE=true    test videos / laptop webcam + simulated drone
+#    SIMULATION_MODE=false   UVC receivers + the drone on the LR900-F COM port
+# ─────────────────────────────────────────────────────────────────────────────
+
+simulation: true                  # SIMULATION_MODE in .env overrides this
+
+cameras:
+  # The drone's analog FPV camera, received on the laptop by the 5.8 GHz UVC
+  # receiver. Windows numbers webcams 0, 1, 2...: the laptop's own webcam is
+  # usually 0, so the receiver is often 1. `python -m agrishield --check` shows
+  # which index gives a picture.
+  - name: "Optical (5.8 GHz)"
+    source: "${OPTICAL_CAMERA}"
+    sim_source: "${SIM_OPTICAL}"  # a test video, an image, or "0" = the laptop webcam
+    mount: drone                  # position/height/heading come from drone telemetry
+    tilt_deg: 30                  # camera pitch below the horizon (90 = straight down)
+    hfov_deg: 100                 # GUESS for the KC04 lens; measure it
+    vfov_deg: 75
+    # Not sure what it sees (camouflage, brush, glare, dusk)? Ask the thermal
+    # camera before any alert or MAVLink action.
+    confirm_with: "Thermal (USB)"
+    confirm_offset_x: 0.0         # if the two pictures are shifted, fraction of the width
+    confirm_tolerance: 0.15
+
+  # USB thermal camera. Only analysed when the optical camera asks (saves CPU)
+  # and never alerts on its own. It must look at the same scene as the optical
+  # camera for the check to mean anything (same mount, same direction).
+  - name: "Thermal (USB)"
+    kind: thermal
+    source: "${THERMAL_CAMERA}"
+    sim_source: "${SIM_THERMAL}"
+    mount: drone
+    tilt_deg: 30
+    hfov_deg: 50                  # GUESS: most small USB thermal cores are 40-56 degrees
+    vfov_deg: 38
+    confirm_only: true
+
+detector:
+  model: yoloe-11s-seg.pt         # the faster model: two feeds on one laptop
+  device: cpu                     # cuda if the laptop has an NVIDIA GPU
+  imgsz: 640
+  min_conf: 0.3
+  analysis_fps: 3
+
+threat:
+  confirm_frames: 3
+  thermal_confirm_s: 3            # watch the thermal feed this long before deciding
+  verify_retry_s: 30
+
+safety:
+  min_dispatch_conf: 0.5        # optical confidence that may act without asking thermal
+  max_distance_m: 400             # F450 on 3300 mAh: keep missions short
+  min_battery_pct: 60
+  rtl_battery_pct: 35
+  land_battery_pct: 20
+  max_mission_s: 420              # ~7 min; the pack gives roughly 12-15 min (GUESS until logged)
+  fallback_drain_pct_per_min: 7   # GUESS for 4S 3300 mAh on an F450
+  cooldown_s: 120
+  max_alt_m: 120
+  link_loss_s: 10
+  boundary: []                    # farm outline, [[lat, lon], ...]
+
+drone:
+  type: mavlink
+  connection: "${DRONE_PORT}"     # LR900-F on USB: COM5 on Windows, /dev/ttyUSB0 on Linux
+  baud: 57600                   # LR900-F default air rate link to the laptop
+  # target_sysid: 1
+  # signing_key: ${MAVLINK_SIGNING_KEY}
+  takeoff_alt_m: 25
+  cruise_speed_ms: 7
+  loiter_s: 45
+  # Simulation: empty = the built-in simulated drone. To exercise the real
+  # MAVLink code path, run `python -m agrishield.mock_autopilot` and set
+  # SIM_DRONE=udpin:0.0.0.0:14550 in .env (or ArduPilot SITL: tcp:127.0.0.1:5760).
+  sim_connection: "${SIM_DRONE}"
+  sim_home_lat: 30.267
+  sim_home_lon: -97.743
+
+# The multi-drone fleet stays in the code for later; off for the prototype.
+fleet:
+  enabled: false
+
+notify:
+  telegram:
+    bot_token: "${TELEGRAM_BOT_TOKEN}"
+    chat_id: "${TELEGRAM_CHAT_ID}"
+
+web:
+  host: 0.0.0.0
+  port: 8090
+
+storage:
+  data_dir: data

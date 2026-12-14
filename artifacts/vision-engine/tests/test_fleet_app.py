@@ -120,7 +120,7 @@ def test_env_expansion_only_touches_braced_refs(monkeypatch):
     monkeypatch.setenv("cd", "XX")
     assert _expand_env("${TAPO_PASSWORD}") == "s3cret"
     assert _expand_env("ab$cd%PATH%") == "ab$cd%PATH%"     # passwords with $ and % stay intact
-    assert _expand_env("${NOT_SET_ANYWHERE_123}") == "${NOT_SET_ANYWHERE_123}"
+    assert _expand_env("${NOT_SET_ANYWHERE_123}") == ""
 
 
 # ── Running system ───────────────────────────────────────────────────────────
