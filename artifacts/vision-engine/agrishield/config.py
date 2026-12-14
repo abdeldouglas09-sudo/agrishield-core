@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,8 @@ class CameraConfig:
     # "fixed" (mast / pole) or "drone" (on the drone: position, height and heading
     # come from drone telemetry, tilt_deg is the gimbal pitch, 90 = straight down).
     mount: str = "fixed"
+    # mount: drone with the fleet enabled: the fleet drone id this camera rides on.
+    drone: str = ""
 
     @property
     def aim_known(self) -> bool:
@@ -193,6 +196,9 @@ class ThreatConfig:
     # camera: a drone goes to look instead of the camera guessing.
     verify_min_conf: float = 0.2
     degraded_confirm_conf: float = 0.6
+    # A refused verify / fleet dispatch (no drone charged, weather) is asked
+    # again after this many seconds while the object stays in view.
+    verify_retry_s: float = 30.0
     # Votes kept per track for its label (stage-2 results flip between frames).
     label_votes: int = 9
     # at most one sighting / approaching alert per camera and class in this period
@@ -287,6 +293,11 @@ class WebConfig:
 class StorageConfig:
     data_dir: str = "data"
     keep_events: int = 500
+    # Disk housekeeping for a system that runs for months: snapshot folders
+    # older than this are deleted (0 = keep forever), and events.jsonl is
+    # rotated to events.jsonl.1 when it grows past max_log_mb.
+    keep_snapshot_days: int = 60
+    max_log_mb: float = 20.0
 
 
 @dataclass
@@ -303,9 +314,23 @@ class AppConfig:
     wall: "WallConfig" = field(default_factory=lambda: _wall_cfg())
     weather: "WeatherConfig" = field(default_factory=lambda: _weather_cfg())
     thermal: "ThermalConfig" = field(default_factory=lambda: _thermal_cfg())
+    # Multi-drone fleet (agrishield/fleet). Kept as the raw mapping here and
+    # parsed by agrishield.fleet.config (see fleet.example.yaml).
+    fleet: dict = field(default_factory=dict)
 
     def watch_map(self) -> dict[str, WatchClass]:
         return {w.label.lower(): w for w in self.watch}
+
+    def fleet_config(self):
+        """The parsed `fleet:` section (agrishield.fleet.config.FleetConfig), or None when off."""
+        if not self.fleet:
+            return None
+        from .fleet.config import FleetConfigError, load_fleet_config
+        try:
+            fc = load_fleet_config(self.fleet)
+        except (FleetConfigError, TypeError) as exc:
+            raise ConfigError(str(exc)) from None
+        return fc if fc.enabled else None
 
 
 def _wall_cfg():
@@ -405,10 +430,18 @@ def _convert(hint: Any, value: Any, path: str) -> Any:
     return value
 
 
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
 def _expand_env(obj: Any) -> Any:
-    """Allow ${VAR} in string values so passwords can stay out of the file."""
+    """Allow ${VAR} in string values so passwords can stay out of the file.
+
+    Only the ${VAR} form is expanded (an unset variable is left as is, and
+    validate() reports it). os.path.expandvars would also rewrite $word and,
+    on Windows, %word%, which corrupts passwords that contain $ or %.
+    """
     if isinstance(obj, str):
-        return os.path.expandvars(obj)
+        return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), m.group(0)), obj)
     if isinstance(obj, list):
         return [_expand_env(v) for v in obj]
     if isinstance(obj, dict):
@@ -519,3 +552,18 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         raise ConfigError("detector.enhance must be 'auto' or 'off'")
     if cfg.detector.analysis_fps <= 0:
         raise ConfigError("detector.analysis_fps must be > 0")
+    if cfg.fleet is None:
+        cfg.fleet = {}
+    if not isinstance(cfg.fleet, dict):
+        raise ConfigError("fleet: expected a mapping")
+    fleet = cfg.fleet_config()
+    drone_ids = {d.id for d in fleet.drones} if fleet else set()
+    if fleet is not None and not drone_ids:
+        drone_ids = {f"D{i + 1}" for i in range(fleet.max_drones)}
+    for cam in cfg.cameras:
+        if cam.drone and fleet is None:
+            raise ConfigError(f"camera '{cam.name}': drone '{cam.drone}' needs fleet.enabled: true")
+        if cam.drone and cam.drone not in drone_ids:
+            raise ConfigError(f"camera '{cam.name}': drone '{cam.drone}' is not in fleet.drones ({sorted(drone_ids)})")
+        if fleet is not None and cam.mount == "drone" and not cam.drone:
+            raise ConfigError(f"camera '{cam.name}': with the fleet on, say which drone carries it (drone: D1)")

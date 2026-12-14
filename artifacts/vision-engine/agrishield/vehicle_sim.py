@@ -157,7 +157,10 @@ class SimVehicle(Vehicle):
     def hold(self) -> bool:
         return self.set_mode("BRAKE")
 
-    def upload_mission(self, points: list[tuple[float, float, float]]) -> bool:
+    def upload_mission(self, points: list[tuple[float, float, float]], *, takeoff_alt_m: float | None = None,
+                       rtl_at_end: bool = True) -> bool:
+        # Same signature as Vehicle.upload_mission. The simulated AUTO mode
+        # always ends in RTL; takeoff happens on the first waypoint's climb.
         if not self._link_ok():
             return False
         with self._lock:

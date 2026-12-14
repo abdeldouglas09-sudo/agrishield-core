@@ -140,6 +140,9 @@ class FleetCoordinator:
         self.patrols: list[dict] = []       # start time, arcs launched, late by
         self.verifies: dict[int, dict] = {}
         self._verify_seq = 0
+        # True when run_forever drives the clock (time.monotonic): the weather
+        # gate then uses its own wall clock instead of the coordinator's `now`.
+        self._realtime = False
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -161,12 +164,58 @@ class FleetCoordinator:
                         plan=self.plan.summary())
 
     def recall_all(self, reason: str = "operator recall") -> None:
+        """Every managed drone flies home and patrols pause until resume()."""
         with self._lock:
             self.running = False
             self.herd = None
+            self.pending_arcs = []
             for s in self.slots.values():
                 if s.state in AIRBORNE_MANAGED:
                     self._rtl(s, reason)
+            self._event("fleet_paused", None, reason)
+
+    def resume(self, now: float | None = None) -> None:
+        """Restart patrols after recall_all() (a perimeter patrol launches now)."""
+        with self._lock:
+            if self.running:
+                return
+            self.start(self.now if now is None else now)
+
+    def patrol_now(self) -> tuple[bool, str]:
+        """Perimeter mode: start the next patrol round on the next tick."""
+        with self._lock:
+            if self.perimeter is None:
+                return False, "not in perimeter patrol mode"
+            if not self.running:
+                return False, "patrols are paused (resume first)"
+            self.next_patrol_at = self.now
+            return True, "patrol starts now"
+
+    def command_drone(self, drone_id: str, command: str) -> tuple[bool, str]:
+        """Operator command for one drone: rtl, land, hold or clear_fault.
+        rtl/land/hold take the drone out of the fleet's hands until it lands."""
+        with self._lock:
+            s = self.slots.get(drone_id)
+            if s is None:
+                return False, f"unknown drone {drone_id}"
+            if command == "clear_fault":
+                if s.state != "fault":
+                    return False, f"{drone_id} is not in fault"
+                self._release(s, "ground", "fault cleared by operator")
+                return True, "fault cleared"
+            if command == "rtl":
+                ok = s.vehicle.rtl()
+                self._release(s, "returning", "operator RTL" + ("" if ok else " (RTL REFUSED)"))
+            elif command == "land":
+                ok = s.vehicle.land()
+                self._release(s, "returning", "operator LAND" + ("" if ok else " (LAND REFUSED)"))
+            elif command == "hold":
+                ok = s.vehicle.hold()
+                # The operator has the drone now: never commanded again until landed.
+                self._release(s, "pilot", "operator HOLD" + ("" if ok else " (HOLD REFUSED)"))
+            else:
+                return False, f"unknown command {command}"
+            return ok, "ok" if ok else "autopilot refused"
 
     def engage_herd(self, lat: float, lon: float, now: float) -> tuple[bool, str]:
         """Start herding a confirmed hog group seen at (lat, lon)."""
@@ -175,6 +224,8 @@ class FleetCoordinator:
             if self.herd is not None:
                 self.herd.pos, self.herd.seen_at = pos, now
                 return True, "herd position updated"
+            if not self.running:
+                return False, "fleet paused by operator"
             avail = [s for s in self.slots.values() if s.state in ("on_duty", "to_station") and not s.relieved_by
                      and self._battery_ok_for_herd(s)]
             avail.sort(key=lambda s: dist(self._pos(s) or self.plan.home, pos))
@@ -205,10 +256,7 @@ class FleetCoordinator:
                 self.herd.pos, self.herd.seen_at = self.frame.to_xy(lat, lon), now
 
     def clear_fault(self, drone_id: str) -> None:
-        with self._lock:
-            s = self.slots[drone_id]
-            if s.state == "fault":
-                self._release(s, "ground", "fault cleared by operator")
+        self.command_drone(drone_id, "clear_fault")
 
     def status(self) -> dict:
         with self._lock:
@@ -218,12 +266,18 @@ class FleetCoordinator:
                 t = s.vehicle.telemetry()
                 d = s.to_dict()
                 d.update(battery_pct=t.battery_pct, lat=t.lat, lon=t.lon, alt_m=t.rel_alt_m, mode=t.mode,
-                         connected=t.connected, battery_temp_c=getattr(t, "battery_temp_c", None))
+                         connected=t.connected, armed=t.armed, heading_deg=t.heading_deg,
+                         groundspeed_ms=t.groundspeed_ms, gps_fix=t.gps_fix, gps_sats=t.gps_sats,
+                         battery_temp_c=getattr(t, "battery_temp_c", None), kind=s.vehicle.kind)
                 out["drones"].append(d)
             if self.herd:
                 lat, lon = self.frame.to_latlon(*self.herd.pos)
                 out["herd"] = {"lat": lat, "lon": lon, "drones": self.herd.drones, "push_deg": self.herd.push_deg}
             out["weather"] = self.weather_state
+            out["mode"] = "perimeter" if self.perimeter is not None else "sectors"
+            out["interval_min"] = self.cfg.patrol.interval_min
+            out["home"] = list(self.frame.to_latlon(*self.plan.home))
+            out["boundary"] = self.cfg.boundary_latlon()
             if self.perimeter is not None:
                 out["perimeter"] = self.perimeter.summary()
                 out["next_patrol_in_s"] = None if self.next_patrol_at is None else round(self.next_patrol_at - self.now)
@@ -239,10 +293,12 @@ class FleetCoordinator:
             pt = self.frame.to_xy(lat, lon)
             self._verify_seq += 1
             vid = self._verify_seq
-            busy = [s for s in self.slots.values() if s.state == "verifying"
+            busy = [s for s in self.slots.values() if s.state in ("verifying", "launching")
                     and s.verify_point is not None and dist(s.verify_point, pt) < 60.0]
             if busy:
                 return True, f"{busy[0].id} is already looking there", busy[0].verify_id
+            if not self.running:
+                return False, "fleet paused by operator", None
             air = [s for s in self.slots.values() if s.state in ("on_duty", "to_station") and not s.relieved_by
                    and not s.relieving and self._battery_ok_for_trip(s, pt)]
             if air:
@@ -254,6 +310,7 @@ class FleetCoordinator:
             if spare is None:
                 why = "weather" if not self._launch_allowed() else "no drone in the air with battery and none charged"
                 self.verifies[vid] = {"id": vid, "label": label, "state": "refused", "reason": why, "drone": None}
+                self._prune_verifies()
                 self._event("verify_refused", None, why)
                 return False, why, None
             self._launch(spare, None)
@@ -270,7 +327,7 @@ class FleetCoordinator:
         A confirmed hog group is herded straight away."""
         with self._lock:
             v = self.verifies.get(vid)
-            if v is None:
+            if v is None or "lat" not in v:
                 return
             v["state"], v["result_label"] = result, label
             self._event("verify_result", v.get("drone"), f"{result} {label or ''}".strip())
@@ -284,6 +341,8 @@ class FleetCoordinator:
 
     def run_forever(self) -> threading.Thread:
         """Real-time loop for real drones."""
+        self._realtime = True
+
         def loop():
             self.start(time.monotonic())
             while not self._stop.wait(self.cfg.tick_s):
@@ -709,7 +768,7 @@ class FleetCoordinator:
             return
         for s in self.slots.values():
             self.weather.report_telemetry(s.id, s.vehicle.telemetry())
-        v = self.weather.evaluate(self.now)
+        v = self.weather.evaluate(None if self._realtime else self.now)
         if v.state != self.weather_state:
             self._event("weather", None, f"{v.state}: {'; '.join(v.reasons)}")
             if v.must_recall:
@@ -737,6 +796,7 @@ class FleetCoordinator:
             offset = (rnd % 2) * self.perimeter.perimeter_m / (2 * k)
             self.pending_arcs = split_arcs(self.plan.boundary, k, cfg.inset_m, offset)
             self.patrols.append({"round": rnd + 1, "due": round(self.now), "launched": 0, "late_s": None})
+            del self.patrols[:-100]
             self.next_patrol_at += cfg.interval_min * 60.0
             if self.next_patrol_at <= self.now:       # fell behind (e.g. weather): restart the cadence
                 self.next_patrol_at = self.now + cfg.interval_min * 60.0
@@ -773,6 +833,7 @@ class FleetCoordinator:
         lat, lon = self.frame.to_latlon(*pt)
         self.verifies[vid] = {"id": vid, "label": label, "lat": lat, "lon": lon, "drone": s.id, "state": "flying",
                               "requested": round(self.now, 1)}
+        self._prune_verifies()
         self._event("verify_start", s.id, f"verify #{vid} {label}".strip())
 
     def _end_verify(self, s: Slot) -> None:
@@ -788,6 +849,13 @@ class FleetCoordinator:
         else:
             self._rtl(s, "verify look done")
 
+    def _prune_verifies(self, keep: int = 200) -> None:
+        """Bounded history: a field system runs for months."""
+        active = {s.verify_id for s in self.slots.values() if s.verify_id is not None}
+        for vid in list(self.verifies)[:-keep]:
+            if vid not in active:
+                del self.verifies[vid]
+
     def _track_coverage(self, dt: float) -> None:
         """Seconds each sector had no drone patrolling it, counted from the
         first time it was covered (initial launch is not a gap)."""
@@ -799,7 +867,7 @@ class FleetCoordinator:
                 self.uncovered_s[name] = self.uncovered_s.get(name, 0.0) + dt
 
     def _event(self, kind: str, drone: str | None, msg: str, **extra) -> None:
-        e = {"t": round(self.now, 1), "kind": kind, "drone": drone, "msg": msg, **extra}
+        e = {"t": round(self.now, 1), "at": time.time(), "kind": kind, "drone": drone, "msg": msg, **extra}
         self.events.append(e)
         log.info("fleet %s %s %s", kind, drone or "", msg)
         if self.on_event:

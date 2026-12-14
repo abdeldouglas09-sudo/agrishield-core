@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import shutil
 import threading
 import time
 import uuid
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import cv2
@@ -22,20 +23,28 @@ log = logging.getLogger(__name__)
 
 
 class EventStore:
-    def __init__(self, data_dir: str, keep: int = 500):
+    def __init__(self, data_dir: str, keep: int = 500, *, keep_snapshot_days: int = 0, max_log_mb: float = 20.0):
         self.root = Path(data_dir)
         self.snap_dir = self.root / "snapshots"
         self.snap_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.root / "events.jsonl"
+        self.keep_snapshot_days = keep_snapshot_days
+        self.max_log_bytes = int(max_log_mb * 1024 * 1024)
         self._lock = threading.Lock()
         self._recent: deque[dict] = deque(maxlen=keep)
+        self._pruned_day: str | None = None
         self._load_recent()
 
     def _load_recent(self) -> None:
         if not self.log_path.exists():
             return
         try:
-            lines = self.log_path.read_text(encoding="utf-8").splitlines()[-self._recent.maxlen :]
+            # Only the tail: the log can be many MB after months of running.
+            with self.log_path.open("rb") as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                fh.seek(max(0, size - 4 * 1024 * 1024))
+                lines = fh.read().decode("utf-8", errors="replace").splitlines()[-self._recent.maxlen:]
             for line in lines:
                 try:
                     self._recent.appendleft(json.loads(line))
@@ -43,6 +52,22 @@ class EventStore:
                     continue
         except OSError as exc:
             log.warning("could not read event log: %s", exc)
+
+    def _housekeeping(self) -> None:
+        """Rotate the log and drop old snapshot folders (called under the lock)."""
+        try:
+            if self.max_log_bytes > 0 and self.log_path.exists() and self.log_path.stat().st_size > self.max_log_bytes:
+                self.log_path.replace(self.log_path.with_name(self.log_path.name + ".1"))
+        except OSError as exc:
+            log.warning("could not rotate event log: %s", exc)
+        today = datetime.now().strftime("%Y%m%d")
+        if self.keep_snapshot_days <= 0 or self._pruned_day == today:
+            return
+        self._pruned_day = today
+        cutoff = (datetime.now() - timedelta(days=self.keep_snapshot_days)).strftime("%Y%m%d")
+        for folder in self.snap_dir.iterdir():
+            if folder.is_dir() and folder.name.isdigit() and len(folder.name) == 8 and folder.name < cutoff:
+                shutil.rmtree(folder, ignore_errors=True)
 
     def add(self, kind: str, message: str, *, image: np.ndarray | None = None, **data) -> dict:
         event_id = uuid.uuid4().hex[:12]
@@ -56,6 +81,7 @@ class EventStore:
                 ev["snapshot"] = f"{day}/{name}"
         with self._lock:
             self._recent.appendleft(ev)
+            self._housekeeping()
             try:
                 with self.log_path.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
@@ -96,13 +122,18 @@ class Notifier:
     def _worker(self) -> None:
         while True:
             ev = self._q.get()
-            if self.cfg.telegram.bot_token and self.cfg.telegram.chat_id:
-                self._telegram(ev)
-            if self.cfg.webhook_url:
-                try:
-                    requests.post(self.cfg.webhook_url, json=ev, timeout=10)
-                except requests.RequestException as exc:
-                    log.warning("webhook failed: %s", exc)
+            # One bad event (unreadable snapshot, odd payload) must never kill
+            # the worker: every later alert would be silently lost.
+            try:
+                if self.cfg.telegram.bot_token and self.cfg.telegram.chat_id:
+                    self._telegram(ev)
+                if self.cfg.webhook_url:
+                    try:
+                        requests.post(self.cfg.webhook_url, json=ev, timeout=10)
+                    except requests.RequestException as exc:
+                        log.warning("webhook failed: %s", type(exc).__name__)
+            except Exception:
+                log.exception("notification failed")
 
     def _telegram(self, ev: dict) -> None:
         base = f"https://api.telegram.org/bot{self.cfg.telegram.bot_token}"

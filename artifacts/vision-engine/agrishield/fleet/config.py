@@ -41,6 +41,23 @@ class DroneSpec:
 
 
 @dataclass
+class FleetDrone:
+    """One drone of the fleet, as the running system connects to it."""
+
+    id: str
+    # "sim" (built-in simulated drone) or "mavlink" (ArduPilot over MAVLink).
+    type: str = "sim"
+    # pymavlink connection string. Give every drone its own port / radio, or put
+    # mavlink-router in front and set target_sysid per drone.
+    connection: str = ""
+    baud: int = 57600
+    target_sysid: int | None = None
+    source_system: int = 255
+    signing_key: str = ""
+    require_signing: bool = False
+
+
+@dataclass
 class PatrolConfig:
     # "sectors": the original continuous sector duty with battery handover.
     # "perimeter": scheduled wall patrols that return to the pad to charge.
@@ -56,6 +73,11 @@ class PatrolConfig:
 
 @dataclass
 class FleetConfig:
+    # Run the fleet inside the main system (python -m agrishield). Off by
+    # default: the single `drone:` section is used instead.
+    enabled: bool = False
+    # The drones the running system connects to (1-4). Empty = max_drones sim drones.
+    drones: list[FleetDrone] = field(default_factory=list)
     # Farm boundary as [[lat, lon], ...] in order around the farm.
     boundary: list[list[float]] = field(default_factory=list)
     # Optional protected zones (crops, buildings) as lists of [lat, lon].
@@ -121,6 +143,10 @@ def _build(cls, data: Any, path: str):
             kwargs[k] = _build(HerdingConfig, v, f"{path}.herding")
         elif k == "patrol":
             kwargs[k] = _build(PatrolConfig, v, f"{path}.patrol")
+        elif k == "drones":
+            if not isinstance(v, list):
+                raise FleetConfigError(f"{path}.drones: expected a list")
+            kwargs[k] = [_build(FleetDrone, d, f"{path}.drones[{i}]") for i, d in enumerate(v)]
         else:
             kwargs[k] = v
     return cls(**kwargs)
@@ -140,4 +166,27 @@ def load_fleet_config(data: dict | None) -> FleetConfig:
         raise FleetConfigError("fleet.patrol.mode must be 'sectors' or 'perimeter'")
     if not 1.0 <= cfg.patrol.interval_min <= 240.0:
         raise FleetConfigError("fleet.patrol.interval_min must be 1-240")
+    if cfg.boundary and any(len(p) != 2 for p in cfg.boundary):
+        raise FleetConfigError("fleet.boundary: each point must be [lat, lon]")
+    ids = [d.id for d in cfg.drones]
+    if len(ids) != len(set(ids)):
+        raise FleetConfigError("fleet.drones: ids must be unique")
+    if len(cfg.drones) > 4:
+        raise FleetConfigError("fleet.drones: at most 4 drones")
+    for d in cfg.drones:
+        if d.type not in ("sim", "mavlink"):
+            raise FleetConfigError(f"fleet.drones '{d.id}': type must be 'sim' or 'mavlink'")
+        if d.type == "mavlink" and not d.connection:
+            raise FleetConfigError(f"fleet.drones '{d.id}': set connection for a mavlink drone")
+    if cfg.enabled and not cfg.boundary:
+        raise FleetConfigError("fleet.enabled needs fleet.boundary (the farm outline)")
     return cfg
+
+
+def fleet_home(cfg: FleetConfig) -> tuple[float, float]:
+    """Charging pad: home_lat/lon, else the boundary centroid (same as the planner)."""
+    if cfg.home_lat is not None and cfg.home_lon is not None:
+        return cfg.home_lat, cfg.home_lon
+    from .sectors import plan_fleet
+    plan = plan_fleet(cfg, available=max(1, len(cfg.drones) or cfg.max_drones))
+    return plan.frame.to_latlon(*plan.home)
