@@ -140,6 +140,11 @@ class SimController {
       this.broadcaster.broadcast("engine_status", this.getStatus());
     });
 
+    // Tactical brain reasoning → live feed on the dashboard
+    this.engine.on("ai_explain", (e: unknown) => {
+      this.broadcaster.broadcast("ai", e);
+    });
+
     this.engine.on("drone_connection", (connected: boolean) => {
       logger.info({ connected }, connected ? "Drone link up (via flight engine)" : "Drone link down (via flight engine)");
       this.broadcaster.broadcast(connected ? "drone_connected" : "drone_lost", this.getStatus());

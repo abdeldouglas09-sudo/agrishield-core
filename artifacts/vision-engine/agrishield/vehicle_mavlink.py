@@ -239,6 +239,14 @@ class MavlinkVehicle(Vehicle):
             result = self._command(mavlink.MAV_CMD_DO_SET_ROI, 0, 0, 0, 0, lat, lon, 0)
         return result == mavlink.MAV_RESULT_ACCEPTED
 
+    def set_relay(self, relay: int, on: bool) -> bool:
+        return self._command(mavlink.MAV_CMD_DO_SET_RELAY, relay, 1 if on else 0, 0, 0, 0, 0, 0) \
+            == mavlink.MAV_RESULT_ACCEPTED
+
+    def set_servo(self, channel: int, pwm: int) -> bool:
+        return self._command(mavlink.MAV_CMD_DO_SET_SERVO, channel, pwm, 0, 0, 0, 0, 0) \
+            == mavlink.MAV_RESULT_ACCEPTED
+
     def rtl(self) -> bool:
         return self.set_mode("RTL")
 

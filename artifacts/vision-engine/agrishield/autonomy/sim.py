@@ -132,6 +132,9 @@ def run_scenario(
     advisor=None,
     hour: int | None = None,
     on_alert=None,
+    herd_kwargs: dict | None = None,
+    autonomy_kwargs: dict | None = None,
+    runner_out: list | None = None,
 ) -> ScenarioResult:
     from ..failsafe import distance_outside_m
     from ..vehicle_sim import SimVehicle
@@ -139,8 +142,8 @@ def run_scenario(
     boundary, crops = farm(home)
     safety = SafetyConfig(boundary=boundary, boundary_margin_m=150, cooldown_s=0, max_distance_m=600,
                           max_mission_s=900)
-    auto = AutonomyConfig(enabled=True, protected_zones=crops, track_confirm_s=6, lost_after_s=20,
-                          max_engage_s=600)
+    auto = AutonomyConfig(**{"enabled": True, "protected_zones": crops, "track_confirm_s": 6, "lost_after_s": 20,
+                             "max_engage_s": 600, **(autonomy_kwargs or {})})
     drone = DroneConfig(takeoff_alt_m=20, cruise_speed_ms=10, arrive_radius_m=5)
     raw = vehicle or SimVehicle(*home, speed_factor=time_scale)
     own_vehicle = vehicle is None
@@ -154,8 +157,11 @@ def run_scenario(
 
     runner = MissionRunner(v, drone, safety, on_change=lambda m: alert(f"[{m.state}] {m.reason}"),
                            time_scale=time_scale, autonomy=auto)
+    if runner_out is not None:
+        runner_out.append(runner)
     f = LocalFrame(*home)
-    herd = SimSounder(*f.to_latlon(*offset((0.0, 0.0), 40.0, 180.0)), goal=tuple(f.to_latlon(70, 70)))
+    herd = SimSounder(*f.to_latlon(*offset((0.0, 0.0), 40.0, 180.0)), goal=tuple(f.to_latlon(70, 70)),
+                      **(herd_kwargs or {}))
     if own_vehicle:
         raw.start()
     t_end = time.monotonic() + timeout_s

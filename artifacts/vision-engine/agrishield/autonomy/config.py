@@ -16,6 +16,65 @@ from dataclasses import dataclass, field
 
 
 @dataclass
+class TexasConfig:
+    """The tactical brain (autonomy/brain.py + behavior_texas.py), config.yaml `autonomy.texas:`.
+
+    Every number below is a GUESS for a first field season unless a comment
+    cites a source; the knowledge base (knowledge/kb) holds the citations.
+    """
+    enabled: bool = True
+    # Farm terrain the brain reasons about. Each item:
+    #   {kind: brush|creek|water|crop|fence|road|building, points: [[lat, lon], ...],
+    #    name: "...", value: 1.0, hog_proof: false}
+    # brush / water / crop / building are polygons; creek / fence / road are lines.
+    terrain: list[dict] = field(default_factory=list)
+
+    # ── Sounder tracking
+    cluster_radius_m: float = 30.0        # sightings closer than this belong to one group
+    track_window_s: float = 12.0          # velocity is fitted over this window
+    cohesion_scale_m: float = 20.0        # rms spread at which cohesion reaches 0
+    piglet_rel_size: float = 0.55         # smaller than this x the largest member: a piglet (GUESS)
+    max_speed_ms: float = 13.5            # faster than ~30 mph is a wrong track (Mayer: 20-30 mph)
+
+    # ── Prediction
+    horizon_s: float = 20.0               # predicted escape path length
+    flee_speed_ms: float = 3.0            # GUESS: trot away from the drone (sim/autonomy/sim.py uses the same)
+    cover_search_m: float = 400.0         # look this far for dense cover / creek beds
+    cover_pull: float = 0.6               # 0 = flee straight away from the drone, 1 = straight to cover
+
+    # ── Prioritisation
+    switch_ratio: float = 1.5             # change target only if the new one scores this much higher
+
+    # ── Safety buffers around animals and people that must never be chased or stampeded
+    cattle_buffer_m: float = 40.0         # cattle, horses, other livestock
+    dog_buffer_m: float = 40.0
+    human_buffer_m: float = 60.0
+    buffer_ttl_s: float = 90.0            # a sighting protects its spot this long
+
+    # ── Anti-habituation (Gilsdorf et al. 2002: animals habituate quickly to frightening
+    # devices; random stimuli and sight + sound combinations delay it)
+    no_response_s: float = 20.0           # no measurable reaction for this long: switch tactic
+    response_push_m: float = 8.0          # herd moved this far along the push: it responded
+    response_speed_ms: float = 1.2        # or sped up past this
+    habituation_file: str = ""            # "" = <data_dir>/ai/habituation.json (set by app)
+    seed: int | None = None               # fixed seed for repeatable tests only
+
+
+@dataclass
+class PayloadConfig:
+    """Deterrence payload on the drone. The F450 prototype has none fitted, so
+    light / sound tactics are skipped until a channel is set here. Channels are
+    ArduPilot relay numbers (MAV_CMD_DO_SET_RELAY) or servo outputs
+    (MAV_CMD_DO_SET_SERVO)."""
+    light_relay: int | None = None        # strobe on/off relay
+    ir_relay: int | None = None           # IR illuminator relay (helps the camera; hogs' response unknown)
+    sound_servo: int | None = None        # servo output driving a siren/tone board (PWM selects the sweep)
+    sound_pwm_low: int = 1300
+    sound_pwm_high: int = 1800
+    sound_pwm_off: int = 1000
+
+
+@dataclass
 class AutonomyConfig:
     # Off by default: a confirmed hog then gets the classic "fly there and
     # watch" mission. On: the drone chases and pushes it without waiting.
@@ -61,6 +120,10 @@ class AutonomyConfig:
     patrol_alt_m: float = 30.0
     patrol_speed_ms: float = 7.0
     patrol_laps: int = 1
+
+    # Tactical brain: Texas sounder behaviour, prediction, prioritisation, buffers, anti-habituation.
+    texas: TexasConfig = field(default_factory=TexasConfig)
+    payload: PayloadConfig = field(default_factory=PayloadConfig)
 
     def clamp_alt(self, alt_m: float, ceiling_m: float) -> float:
         return max(self.min_alt_m, min(alt_m, ceiling_m))

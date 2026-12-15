@@ -1,5 +1,5 @@
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, Crosshair, History, List, RadioTower, Activity, Map, Cpu, Video, ScanEye } from "lucide-react";
+import { LayoutDashboard, Crosshair, History, List, RadioTower, Activity, Map, Cpu, Video, ScanEye, BrainCircuit } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface AppLayoutProps {
@@ -12,6 +12,7 @@ export function AppLayout({ children }: AppLayoutProps) {
   const navItems = [
     { href: "/", label: "Dashboard", icon: LayoutDashboard },
     { href: "/drone", label: "Drone Control", icon: RadioTower },
+    { href: "/ai", label: "AI Command", icon: BrainCircuit },
     { href: "/detect", label: "Detection Lab", icon: Crosshair },
     { href: "/history", label: "History", icon: History },
     { href: "/sessions", label: "Sessions", icon: List },

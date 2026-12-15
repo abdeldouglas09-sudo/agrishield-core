@@ -13,6 +13,7 @@ import MapPage from "@/pages/map";
 import SimulationPage from "@/pages/simulation";
 import CamerasPage from "@/pages/cameras";
 import VisionPage from "@/pages/vision";
+import AiCommandPage from "@/pages/ai";
 import { LiveEventsProvider } from "@/lib/live-events";
 
 const queryClient = new QueryClient({
@@ -33,6 +34,7 @@ function Router() {
         <Route path="/history" component={History} />
         <Route path="/sessions" component={Sessions} />
         <Route path="/drone" component={Drone} />
+        <Route path="/ai" component={AiCommandPage} />
         <Route path="/map" component={MapPage} />
         <Route path="/simulation" component={SimulationPage} />
         <Route path="/cameras" component={CamerasPage} />

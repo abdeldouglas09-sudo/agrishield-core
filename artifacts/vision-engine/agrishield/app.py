@@ -27,6 +27,7 @@ from . import jsonlog
 from .autonomy.states import of_mission
 from .geo import haversine_m, metres_per_pixel_air, object_height_m, project_from_air, project_to_ground
 from .mission import Mission, MissionRunner, MissionTarget
+from .resilience import Resilience
 from .thermal import ThermalBlobDetector
 from .threat import ThreatAnalyzer, ThreatEvent
 from .vehicle import Vehicle
@@ -375,12 +376,18 @@ class AgriShield:
                 self.vehicle = GuardedVehicle(self.vehicle, cfg.safety)
         self.missions: MissionRunner | None = None
         self.failsafe: FailsafeMonitor | None = None
+        # Link quality, wind, battery heat, fence look-ahead and camera health,
+        # shared by the failsafe monitor and the missions (resilience.py).
+        self.resilience = Resilience(cfg.safety, time_scale)
+        if not cfg.autonomy.texas.habituation_file:
+            cfg.autonomy.texas.habituation_file = f"{cfg.storage.data_dir}/ai/habituation.json"
         if self.vehicle is not None:
             self.missions = MissionRunner(self.vehicle, cfg.drone, cfg.safety, self._on_mission, time_scale,
-                                          autonomy=cfg.autonomy)
+                                          autonomy=cfg.autonomy, resilience=self.resilience)
             self.failsafe = FailsafeMonitor(
                 self.vehicle, cfg.safety, cfg.drone.cruise_speed_ms, self._on_failsafe,
                 mission_active=lambda: bool(self.missions and self.missions.busy), time_scale=time_scale,
+                resilience=self.resilience,
             )
         cache_dir = f"{cfg.storage.data_dir}/models"
         factory = detector_factory or (lambda: Detector(cfg.detector, cfg.watch, cache_dir))
@@ -518,6 +525,7 @@ class AgriShield:
                     self._on_wall(cam, d, ev)
         if self.fleet is not None and cam.cfg.mount != "drone":
             self._update_herd(cam, dets)
+        self._feed_brain(cam, dets)
         with self._lock:
             key = self._mission_track
         if key is None or key[0] != cam.cfg.name or self.missions is None:
@@ -528,6 +536,39 @@ class AgriShield:
                 if loc:
                     self.missions.update_target(loc[0], loc[1], d.confidence, cam.cfg.name)
                 return
+
+    def _feed_brain(self, cam: CameraPipeline, dets: list[Detection]) -> None:
+        """During a pursuit, every located hog, livestock, dog and person goes
+        to the tactical brain (multi-target ranking, protection buffers)."""
+        cur = self.missions.current if self.missions else None
+        if cur is None or cur.mode != "pursue":
+            return
+        from .autonomy.behavior_texas import Sighting, kind_of
+
+        out = []
+        for d in dets:
+            if getattr(d, "rejected", None) or kind_of(d.label) == "other":
+                continue
+            loc = cam.locate(d)
+            if loc is None:
+                continue
+            out.append(Sighting(d.label, loc[0], loc[1], 0.0, d.confidence, cam.cfg.name,
+                                size_m=getattr(d, "height_m", None), thermal=cam.cfg.kind == "thermal" or None))
+        if out:
+            self.missions.observe_scene(out)
+
+    def refresh_sensors(self) -> dict:
+        """Camera / thermal health into the resilience monitor (frame drops, stale feeds)."""
+        cams = {}
+        for p in self.pipelines:
+            try:
+                st = p.reader.status()
+            except Exception:
+                st = {}
+            cams[p.cfg.name] = {"kind": p.cfg.kind, "connected": st.get("connected", False),
+                                "frame_age_s": st.get("frame_age_s"), "fps": st.get("fps")}
+        self.resilience.update_sensors(cams)
+        return self.resilience.sensors
 
     def _pursuit_from_drone(self, cam: CameraPipeline, dets: list[Detection]) -> None:
         """While pursuing, the drone's own camera keeps the herd position fresh."""
@@ -692,6 +733,21 @@ class AgriShield:
                           passed=thermal or ev.confidence >= gate)
         if not thermal and ev.confidence < gate:
             return   # not sure enough to fly on our own: the verify / thermal path handles it
+        if not thermal and cam.scene is not None and cam.scene.kind != "day" and cam.cfg.confirm_with:
+            # Night / fog and the thermal camera that should double-check is dropping
+            # frames: an optical-only hog needs a much higher confidence to launch.
+            self.refresh_sensors()
+            partner = self.resilience.sensors.get(cam.cfg.confirm_with)
+            stale_gate = max(gate, 0.75)
+            if partner is not None and partner["stale"] and ev.confidence < stale_gate:
+                jsonlog.log_event("decision", "engage_gate", camera=cam.cfg.name, track=ev.track_id,
+                                  reason="thermal_stale", confidence=round(ev.confidence, 3), gate=stale_gate)
+                if self.missions is not None:
+                    self.missions.explain.add("safety", f"not launching on {ev.display}: thermal camera "
+                                              f"'{cam.cfg.confirm_with}' is not delivering frames and optical "
+                                              f"confidence {ev.confidence:.2f} < {stale_gate:.2f} at night",
+                                              ev.confidence, dedupe_s=120.0)
+                return
         verdict = self._weather_verdict()
         if not verdict.can_launch:
             if not self._throttled(("weather", cam.cfg.name), 900):

@@ -107,6 +107,16 @@ class Vehicle(ABC):
         """Disarm the motors. force=True also works in the air (motors stop: the drone falls)."""
         return False
 
+    # ── Deterrence payload (strobe / sound board on autopilot outputs)
+
+    def set_relay(self, relay: int, on: bool) -> bool:
+        """MAV_CMD_DO_SET_RELAY. False on vehicles without payload outputs."""
+        return False
+
+    def set_servo(self, channel: int, pwm: int) -> bool:
+        """MAV_CMD_DO_SET_SERVO. False on vehicles without payload outputs."""
+        return False
+
     # ── Autonomous missions (ArduPilot AUTO mode) ──────────────────────────────
 
     def upload_mission(self, points: list[tuple[float, float, float]], *, takeoff_alt_m: float | None = None,

@@ -104,6 +104,22 @@ def make_auth(shield: "AgriShield"):
     return auth
 
 
+def _health(shield: "AgriShield") -> dict:
+    res = getattr(shield, "resilience", None)
+    if res is not None and hasattr(shield, "refresh_sensors"):
+        try:
+            shield.refresh_sensors()
+        except Exception:
+            log.exception("sensor refresh failed")
+    fs = getattr(shield, "failsafe", None)
+    events = [e.to_dict() for e in list(fs.events)[:10]] if fs is not None else []
+    return {
+        "failsafe": fs.status() if fs is not None else None,
+        "resilience": res.status() if res is not None else None,
+        "events": events,
+    }
+
+
 def create_drone_router(shield: "AgriShield") -> APIRouter:
     router = APIRouter(prefix="/api/drone")
     deps = [Depends(make_auth(shield))]
@@ -120,7 +136,29 @@ def create_drone_router(shield: "AgriShield") -> APIRouter:
             "missions": shield.missions.status() if shield.missions else None,
             "failsafe": failsafe.status() if failsafe is not None and hasattr(failsafe, "status") else None,
             "fleet": shield.fleet.status() if getattr(shield, "fleet", None) is not None else None,
+            "ai": shield.missions.ai_status(max(shield.missions.explain.last_seq - 20, 0))
+            if shield.missions is not None else None,
+            "health": _health(shield),
         }
+
+    @router.get("/ai", dependencies=deps)
+    def ai(since: int = 0) -> dict:
+        """The tactical brain: target, threats, predicted escape, push, tactic, and the explanation feed."""
+        if shield.missions is None:
+            return {"enabled": False, "active": False, "explanations": [], "last_seq": 0}
+        return shield.missions.ai_status(max(since, 0))
+
+    @router.get("/health", dependencies=deps)
+    def health() -> dict:
+        """Failsafe + resilience: link quality, wind / gusts, battery heat, fence look-ahead, camera / thermal."""
+        return _health(shield)
+
+    @router.get("/model", dependencies=deps)
+    def model() -> dict:
+        """Detector model, dataset, training and benchmark status (model_status.py)."""
+        from . import model_status
+
+        return model_status.load_status(shield.cfg.storage.data_dir, shield.cfg.detector.model)
 
     @router.post("/command", dependencies=deps)
     def command(body: CommandBody) -> dict:

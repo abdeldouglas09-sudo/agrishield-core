@@ -15,10 +15,14 @@ sources:
   - id: drought
     title: "Feral Hogs and Droughts, RWFM-PU-403 (Killam and Tomecek, Texas A&M AgriLife Extension, April 2023)"
     url: https://feralhogs.tamu.edu/files/2023/04/feral-hogs-and-droughts.pdf
+  - id: gilsdorf2002
+    title: "Gilsdorf, Hygnstrom and VerCauteren (2002). Use of frightening devices in wildlife damage management. Integrated Pest Management Reviews 7: 29-45"
+    url: https://core.ac.uk/download/17211578.pdf
 ---
 ## Frightening devices give little lasting effect
 USDA APHIS states that frightening devices are ineffective against wild pigs, and that there are no registered chemical repellents or toxicants for wild pigs in the U.S. [aphis-managing].
-Implication for AgriShield: a drone push is an immediate crop-protection measure, not a solution. Every engagement should be logged (time, place, group size) so the owner can trap or remove the sounder.
+A review of frightening devices found that the major limitation is that animals habituate rather quickly to the stimuli; random or animal-activated devices may reduce habituation, and changing device position and combining sight and sound stimuli may help delay it [gilsdorf2002].
+Implication for AgriShield: a drone push is an immediate crop-protection measure, not a solution. The tactical brain varies its deterrence tactic and switches when the herd stops reacting (autonomy/tactics.py). Every engagement should be logged (time, place, group size) so the owner can trap or remove the sounder.
 
 ## Exclusion fencing
 Fencing is a key part of preventing damage but no single approach is sufficient; fences should be at least 5 feet high with strands no more than 4 inches apart, anchored into the ground, with electrified wires woven through; electric fencing has been shown to significantly reduce entries and damage [aphis-fencing]. Mesh wire combined with electric fencing works best, but fencing seldom controls hogs permanently and needs upkeep [b6149].

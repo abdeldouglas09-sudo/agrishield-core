@@ -153,6 +153,65 @@ export const GetDroneLinkResponse = zod.object({
 
 
 /**
+ * @summary Tactical AI brain state (target, threats, predicted escape, push, tactic) and its explanation feed
+ */
+export const getDroneAiQuerySinceMin = 0;
+
+
+
+export const GetDroneAiQueryParams = zod.object({
+  "since": zod.coerce.number().min(getDroneAiQuerySinceMin).optional().describe('Only explanations with seq greater than this')
+})
+
+export const GetDroneAiResponse = zod.object({
+  "engineReachable": zod.boolean(),
+  "enabled": zod.boolean().optional().describe('autonomy.enabled in the engine config'),
+  "brainEnabled": zod.boolean().optional(),
+  "active": zod.boolean().describe('An engagement is running right now'),
+  "phase": zod.string().nullish(),
+  "lastSeq": zod.number(),
+  "brain": zod.record(zod.string(), zod.unknown()).nullish().describe('target, threats, buffers, prediction, intercept, push, tactic, habituation, engage_budget_s'),
+  "habituation": zod.record(zod.string(), zod.unknown()).optional(),
+  "payload": zod.record(zod.string(), zod.unknown()).optional(),
+  "terrainFeatures": zod.number().optional(),
+  "explanations": zod.array(zod.object({
+  "seq": zod.number(),
+  "at": zod.number().describe('Unix time (s)'),
+  "kind": zod.string().describe('classify | target | predict | intercept | push | tactic | safety | phase | battery'),
+  "text": zod.string(),
+  "confidence": zod.number().nullish(),
+  "data": zod.record(zod.string(), zod.unknown()).optional()
+}))
+})
+
+
+/**
+ * @summary Failsafe and resilience state (link quality, wind and gusts, battery heat, fence look-ahead, camera and thermal feeds)
+ */
+export const GetDroneHealthResponse = zod.object({
+  "engineReachable": zod.boolean(),
+  "failsafe": zod.record(zod.string(), zod.unknown()).nullish(),
+  "resilience": zod.record(zod.string(), zod.unknown()).nullish().describe('link_state, loss_pct_recent, wind_mean_ms, wind_gust_ms, battery_temp_c, sensors, launch_blockers, limits'),
+  "events": zod.array(zod.record(zod.string(), zod.unknown()))
+})
+
+
+/**
+ * @summary Detector model, dataset, training and benchmark status (accuracy and false-positive rates)
+ */
+export const GetDroneModelResponse = zod.object({
+  "engineReachable": zod.boolean(),
+  "liveModel": zod.string().nullish(),
+  "classes": zod.array(zod.string()).optional(),
+  "dataset": zod.record(zod.string(), zod.unknown()).nullish(),
+  "farmDatasetImages": zod.number().optional(),
+  "training": zod.record(zod.string(), zod.unknown()).nullish(),
+  "bench": zod.record(zod.string(), zod.unknown()).nullish().describe('hog precision \/ recall, false_alarm_rate, livestock_as_hog, per condition'),
+  "missing": zod.array(zod.string())
+})
+
+
+/**
  * @summary Send a command to the drone
  */
 export const SendDroneCommandBody = zod.object({

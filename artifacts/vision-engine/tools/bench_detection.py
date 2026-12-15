@@ -6,7 +6,17 @@ dusk, IR-night and fog versions so the hard conditions can be compared.
 
 Prints, per video and variant, the number of hog boxes and frames with at
 least one hog. With no ground-truth labels this measures *how much* is found,
-not precision: for that, label frames and use `python -m agrishield.dataset evaluate`.
+not precision.
+
+With labelled data (a dataset from tools/prepare_hog_dataset.py, or the farm
+dataset exported by `python -m agrishield.dataset export`) it measures
+precision, recall, the false-alarm rate on hog-free images and how often
+livestock / dogs / deer / people are called a hog, per condition
+(original, dusk, IR night, fog), and writes the report the dashboard shows
+(GET /api/drone/model, "Model & dataset" panel):
+
+    python tools/bench_detection.py --labelled data/datasets/hogs --model data/training/<run>/train/weights/best.pt
+    python tools/bench_detection.py --labelled data/datasets/hogs --model yoloe-11s-seg.pt     # the stock model
 """
 
 from __future__ import annotations
@@ -21,6 +31,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agrishield.conditions import enhance  # noqa: E402
 from agrishield.config import DetectorConfig, _default_watch  # noqa: E402
@@ -45,13 +56,116 @@ def fog(img):
 VARIANTS = {"original": lambda x: x, "dusk": dusk, "ir_night": night_ir, "fog": fog}
 
 
+def _load_yolo_split(root: Path, split: str) -> tuple[list[Path], dict[str, list]]:
+    imgs = sorted((root / "images" / split).glob("*.jpg"))
+    truth = {}
+    for p in imgs:
+        lab = root / "labels" / split / (p.stem + ".txt")
+        rows = []
+        if lab.exists():
+            for line in lab.read_text(encoding="utf-8").split("\n"):
+                parts = line.split()
+                if len(parts) == 5:
+                    rows.append((int(parts[0]), *map(float, parts[1:])))
+        truth[p.name] = rows
+    return imgs, truth
+
+
+def run_labelled(root: Path, predict, *, split: str = "val", variants=("original", "dusk", "ir_night", "fog"),
+                 limit: int = 0) -> dict:
+    """predict(img_bgr) -> [(cls, cx, cy, w, h, conf)] in dataset class ids. Returns the report."""
+    from agrishield.model_status import benchmark
+
+    imgs, truth = _load_yolo_split(root, split)
+    if limit:
+        imgs = imgs[:limit]
+        truth = {p.name: truth[p.name] for p in imgs}
+    out = {"dataset": str(root), "split": split, "conditions": {}}
+    for v in variants:
+        preds, t0 = {}, time.time()
+        for p in imgs:
+            img = cv2.imread(str(p))
+            if img is None:
+                continue
+            preds[p.name] = predict(VARIANTS[v](img))
+        rep = benchmark(truth, preds)
+        rep["ms_per_image"] = round((time.time() - t0) / max(1, len(imgs)) * 1000, 1)
+        out["conditions"][v] = rep
+    first = out["conditions"].get("original") or next(iter(out["conditions"].values()), {})
+    out.update({k: first.get(k) for k in ("images", "hog", "false_alarm_rate", "livestock_as_hog", "per_class")})
+    return out
+
+
+def ultralytics_predictor(model_path: str, conf: float = 0.25):
+    """A fixed-class model (best.pt / .onnx / _ncnn_model): its class names are
+    mapped onto the dataset classes by name."""
+    from prepare_hog_dataset import CLASSES, class_of
+    from ultralytics import YOLO
+
+    m = YOLO(model_path)
+    names = m.names if isinstance(m.names, dict) else dict(enumerate(m.names))
+    remap = {i: (CLASSES.index(c) if (c := class_of(str(n)) or (str(n) if str(n) in CLASSES else None)) else None)
+             for i, n in names.items()}
+
+    def predict(img):
+        r = m.predict(img, conf=conf, verbose=False)[0]
+        out = []
+        for b in r.boxes:
+            ci = remap.get(int(b.cls))
+            if ci is None:
+                continue
+            cx, cy, w, h = b.xywhn[0].tolist()
+            out.append((ci, cx, cy, w, h, float(b.conf)))
+        return out
+    return predict
+
+
+def engine_predictor(model_path: str):
+    """The live engine pipeline (YOLOE open vocabulary + species check + enhancement)."""
+    from prepare_hog_dataset import CLASSES, class_of
+
+    det = Detector(DetectorConfig(model=model_path), _default_watch(), None)
+
+    def predict(img):
+        det.model.predictor = None   # unrelated images: no tracking between them
+        x, _ = enhance(img)
+        out = []
+        for d in det.detect(x):      # Detection boxes are normalised 0-1 (see agrishield.dataset.evaluate)
+            c = class_of(d.label)
+            if c is not None:
+                out.append((CLASSES.index(c), (d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2, d.x2 - d.x1, d.y2 - d.y1,
+                            d.confidence))
+        return out
+    return predict
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("videos", nargs="+")
+    ap.add_argument("videos", nargs="*")
     ap.add_argument("--model", default="yoloe-11s-seg.pt")
     ap.add_argument("--every", type=int, default=25)
     ap.add_argument("--variants", default="original,dusk,ir_night,fog")
+    ap.add_argument("--labelled", default="", help="YOLO dataset root (images/val + labels/val)")
+    ap.add_argument("--split", default="val")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--conf", type=float, default=0.25)
+    ap.add_argument("--report", default="data/ai/bench/latest.json", help="where the dashboard reads the report")
     a = ap.parse_args()
+    if a.labelled:
+        from agrishield.model_status import write_report
+
+        predict = engine_predictor(a.model) if "yoloe" in Path(a.model).name else ultralytics_predictor(a.model, a.conf)
+        rep = run_labelled(Path(a.labelled), predict, split=a.split, variants=tuple(a.variants.split(",")),
+                           limit=a.limit)
+        rep["model"] = a.model
+        p = write_report(a.report, rep)
+        write_report(p.parent / f"bench-{time.strftime('%Y%m%d-%H%M%S')}.json", rep)
+        hog = rep.get("hog") or {}
+        print(f"hog precision {hog.get('precision')} recall {hog.get('recall')}  false alarms on hog-free images "
+              f"{rep.get('false_alarm_rate')}  livestock called hog {rep.get('livestock_as_hog')}  -> {p}")
+        return
+    if not a.videos:
+        ap.error("give videos, or --labelled DATASET")
     watch = _default_watch()
     old_watch = [dataclasses.replace(w, min_conf=None) for w in watch]
     setups = {

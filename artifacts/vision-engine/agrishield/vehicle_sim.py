@@ -173,6 +173,14 @@ class SimVehicle(Vehicle):
     def link_health(self) -> dict:
         return {"transport": "sim", "link_ok": self._link_ok()}
 
+    def set_relay(self, relay: int, on: bool) -> bool:
+        self.payload_log = getattr(self, "payload_log", []) + [("relay", relay, on)]
+        return self._link_ok()
+
+    def set_servo(self, channel: int, pwm: int) -> bool:
+        self.payload_log = getattr(self, "payload_log", []) + [("servo", channel, pwm)]
+        return self._link_ok()
+
     def set_speed(self, speed_ms: float) -> bool:
         self._speed = speed_ms
         return True
