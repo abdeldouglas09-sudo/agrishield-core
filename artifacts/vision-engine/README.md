@@ -255,6 +255,11 @@ python -m agrishield.dataset evaluate data/dataset --model runs/detect/train/wei
 | `agrishield/failsafe.py` | قواعد الأمان: البطارية، السياج، انقطاع الاتصال، أولوية الطيار |
 | `agrishield/vehicle_mavlink.py` | التحكم بدرون ArduPilot عبر MAVLink |
 | `agrishield/vehicle_sim.py` | درون محاكاة |
+| `agrishield/vehicle_guard.py` | غلاف الطيران: حدود لا يمكن تجاوزها (سياج، ارتفاع، سرعة، أولوية الريموت) وسجل أوامر MAVLink |
+| `agrishield/autonomy/` | المطاردة الذاتية: دورية ← اعتراض ← تحقق ← دفع القطيع ← عودة (`python -m agrishield.autonomy.demo`) |
+| `agrishield/knowledge/` | قاعدة معرفة الخنازير البرية (RAG محلي) بمصادر موثقة (`python -m agrishield.knowledge`) |
+| `agrishield/jsonlog.py` | سجلات JSON: الرؤية، القرارات، MAVLink، الأخطاء في `data/logs/` |
+| `docs/AUTONOMY_AND_KNOWLEDGE.md` | الخطة والشرح الكامل للمطاردة الذاتية والمعرفة والسجلات |
 | `agrishield/web.py`, `static/index.html` | لوحة التحكم |
 | `agrishield/events.py` | سجل الأحداث والصور وتيليجرام |
 | `config.example.yaml` | كل الإعدادات مع شرح |

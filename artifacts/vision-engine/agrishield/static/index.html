@@ -93,7 +93,9 @@
 <div class="toast" id="toast"></div>
 <script>
 const STATES = { launching:"يقلع", transit:"في الطريق إلى الهدف", on_station:"فوق الهدف ويراقب",
-  returning:"يعود إلى نقطة الإقلاع", completed:"انتهت", cancelled:"أُلغيت", failed:"فشلت" };
+  returning:"يعود إلى نقطة الإقلاع", completed:"انتهت", cancelled:"أُلغيت", failed:"فشلت",
+  patrol:"في دورية", autonomous_intercept:"اعتراض ذاتي", target_verify:"يتحقق ويتتبع",
+  deterrence:"يدفع القطيع للخارج", search:"يبحث عن القطيع" };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let camsBuilt = false;

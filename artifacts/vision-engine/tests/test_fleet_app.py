@@ -169,6 +169,8 @@ def test_confirmed_hog_on_camera_starts_fleet_herding(tmp_path):
     app.start()
     try:
         assert wait_for(lambda: app.fleet.herd_position() is not None, 30)
+        # The herd position is set just before the event is stored: wait for it.
+        assert wait_for(lambda: any(e["kind"] == "dispatch" for e in app.store.recent(500)), 5)
         ev = next(e for e in app.store.recent(500) if e["kind"] == "dispatch")
         assert ev.get("fleet") is True and ev["label"] == "wild boar"
         assert fleet_events(app, "herd_start")

@@ -1,0 +1,82 @@
+# Behaviour rules: how the knowledge base turns a detection's context into
+# advice. Each rule cites the knowledge documents (by source id) it rests on.
+#
+# `when` keys (all optional, all must match):
+#   group_min / group_max   number of hogs seen together
+#   hour_in                 [[from, to], ...] local hours, to exclusive; wraps past midnight
+#   temp_min_c / temp_max_c air temperature (weather gate), skipped if unknown
+#   thermal_confirmed       true / false
+#   drought                 true / false (knowledge.drought in config.yaml)
+#   visits_min              earlier hog events near this spot in the last 7 days
+#
+# `then` keys are a fixed whitelist (advisor.py enforces it). Advice can only
+# make the drone MORE careful (watch longer, search wider) or change the
+# message; it can never touch altitude, geofence, battery or pilot rules.
+#   priority                 info | normal | high (highest of all matches wins)
+#   expect_more              true: tell the operator more hogs are likely nearby
+#   search_radius_scale      1.0 - 2.0
+#   track_confirm_scale      1.0 - 2.0
+#   advice                   Arabic text for the alert
+#   cite                     source ids from the kb documents
+
+- id: sounder
+  when: {group_min: 2}
+  then:
+    priority: high
+    expect_more: true
+    search_radius_scale: 1.5
+    advice: "على الأغلب قطيع (sounder): عادة 2-20 رأساً في تكساس، وقد يكون بعضها مختبئاً في الغطاء النباتي القريب"
+    cite: [b6149, tamu-ecology]
+
+- id: lone-hog
+  when: {group_max: 1}
+  then:
+    advice: "خنزير منفرد: غالباً ذكر بالغ (الذكور تعيش منفردة وقد تقطع مسافات طويلة)، وقد لا يعود لنفس المكان"
+    cite: [tamu-ecology, b6149]
+
+- id: night-window
+  when: {hour_in: [[19, 24], [0, 7]]}
+  then:
+    priority: high
+    advice: "وقت النشاط المعتاد: الخنازير ليلية غالباً، وهذا وقت أضرار المحاصيل"
+    cite: [nri-activity, b6149]
+
+- id: midday-heat-unusual
+  when: {hour_in: [[11, 17]], temp_min_c: 30}
+  then:
+    track_confirm_scale: 1.5
+    advice: "رصد غير معتاد: الخنازير نادراً ما تتحرك ظهراً في الحر إلا إذا أُزعجت. يراقب الدرون مدة أطول للتأكد"
+    cite: [b6149, tamu-ecology]
+
+- id: hot-day-water
+  when: {temp_min_c: 32}
+  then:
+    advice: "في الحر تلجأ الخنازير للظل والطين قرب الماء، فراقب خزانات المياه والمستنقعات وحواف الوديان"
+    cite: [tamu-ecology, aphis-managing, mayer-behavior]
+
+- id: thermal-afternoon
+  when: {thermal_confirmed: true, hour_in: [[12, 18]]}
+  then:
+    track_confirm_scale: 1.5
+    advice: "تأكيد حراري بعد الظهر: الأرض الساخنة تقلل التباين الحراري واحتمال الكشف من الجو يكون أقل ما يمكن في هذا الوقت"
+    cite: [hvala2023]
+
+- id: drought-water
+  when: {drought: true}
+  then:
+    expect_more: true
+    advice: "جفاف: الخنازير تتجمع بأعداد أكبر عند مصادر الماء والعلف الدائمة، وهذه أفضل أماكن المصائد"
+    cite: [drought, b6149]
+
+- id: repeat-visits
+  when: {visits_min: 3}
+  then:
+    priority: high
+    advice: "زيارات متكررة لنفس الموقع: الإبعاد بالدرون حل مؤقت. يُنصح بمصيدة مع طُعم مسبق لعدة أيام في هذا الموقع"
+    cite: [aphis-managing, b6149]
+
+- id: deterrence-is-temporary
+  when: {}
+  then:
+    advice: "الإبعاد يحمي المحصول الآن فقط: أجهزة الإخافة لا تعطي أثراً دائماً حسب USDA، والحل الدائم مصائد أو سياج كهربائي"
+    cite: [aphis-managing, aphis-fencing]
