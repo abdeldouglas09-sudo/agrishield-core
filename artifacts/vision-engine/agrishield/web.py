@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import secrets
 import threading
 import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .app import AgriShield
-from .drone_api import create_drone_router, create_fleet_router
+from .drone_api import OPERATOR_ROLES, Actor, create_drone_router, create_fleet_router, make_auth, make_command_auth
+from .jsonlog import log_event
 
 STATIC = Path(__file__).parent / "static"
 
@@ -20,19 +19,10 @@ STATIC = Path(__file__).parent / "static"
 def create_web_app(shield: AgriShield) -> FastAPI:
     app = FastAPI(title="AgriShield", docs_url=None, redoc_url=None)
     app.state.shutdown = threading.Event()
-    password = shield.cfg.web.password
-    security = HTTPBasic(auto_error=bool(password))
-
-    def auth(creds: HTTPBasicCredentials | None = Depends(security)) -> None:
-        if not password:
-            return
-        ok = creds is not None and secrets.compare_digest(creds.username, "admin") and secrets.compare_digest(
-            creds.password, password
-        )
-        if not ok:
-            raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Basic"})
-
-    deps = [Depends(auth)]
+    # Same rules as the drone API: token or Basic auth to read, fail closed in
+    # production, and an operator (envelope or local admin) for any command.
+    deps = [Depends(make_auth(shield))]
+    operator = make_command_auth(shield, OPERATOR_ROLES)
     # Drone status/control for the TypeScript dashboard (token or Basic auth).
     app.include_router(create_drone_router(shield))
     app.include_router(create_fleet_router(shield))
@@ -80,14 +70,16 @@ def create_web_app(shield: AgriShield) -> FastAPI:
         return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
 
     @app.post("/api/drone/recall", dependencies=deps)
-    def recall() -> dict:
+    def recall(actor: Actor = Depends(operator)) -> dict:
+        log_event("decision", "operator_command", command="recall", **actor.audit())
         if not shield.recall():
             raise HTTPException(409, "لا توجد مهمة حالياً")
         return {"ok": True}
 
     @app.post("/api/cameras/{index}/dispatch", dependencies=deps)
-    def dispatch(index: int) -> dict:
+    def dispatch(index: int, actor: Actor = Depends(operator)) -> dict:
         p = _pipeline(index)
+        log_event("decision", "operator_command", command="camera_dispatch", camera=p.cfg.name, **actor.audit())
         ok, reason = shield.manual_dispatch(p.cfg.name)
         if not ok:
             raise HTTPException(409, reason)

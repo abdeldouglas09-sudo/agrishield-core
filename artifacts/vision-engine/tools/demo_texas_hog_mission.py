@@ -427,7 +427,14 @@ def main(argv: list[str] | None = None) -> int:
         shield = DemoShield(guarded, runner, failsafe, resilience, args.data, night=not args.day)
         server = None
         if not args.no_serve:
-            server = serve(shield, args.host, args.port)
+            # A simulator demo: without SESSION_SECRET it runs as an open
+            # development engine, and then only on this computer.
+            if not os.environ.get("SESSION_SECRET") and not os.environ.get("AGRISHIELD_ENV"):
+                os.environ["AGRISHIELD_ENV"] = "development"
+            from agrishield.drone_api import effective_host
+
+            host = effective_host(SimpleNamespace(web=SimpleNamespace(host=args.host, password="")))
+            server = serve(shield, host, args.port)
             print(f"engine API on http://127.0.0.1:{args.port}/api/drone  "
                   f"(token auth {'on' if os.environ.get('SESSION_SECRET') else 'OFF: set SESSION_SECRET'})")
             print("open the dashboard -> AI Command")

@@ -40,7 +40,20 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     from .app import AgriShield
+    from .drone_api import effective_host, security_problems
     from .web import create_web_app
+
+    # Safety review item 1: production fails closed before any link opens.
+    problems = security_problems(cfg)
+    if problems:
+        for p in problems:
+            log.error("refusing to start: %s", p)
+        return 2
+    host = effective_host(cfg)
+    if host != cfg.web.host:
+        log.warning("AGRISHIELD_ENV=development with no SESSION_SECRET and no web.password: the API is open, "
+                    "so it only listens on %s (not %s)", host, cfg.web.host)
+        cfg.web.host = host
 
     # Fail fast (before cameras and the drone link start) if the port is taken.
     try:
