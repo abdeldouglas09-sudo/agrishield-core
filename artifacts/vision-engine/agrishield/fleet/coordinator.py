@@ -108,6 +108,23 @@ class Herd:
     push_deg: float | None = None
 
 
+def fleet_safety(cfg: FleetConfig, plan: FleetPlan) -> SafetyConfig:
+    """Per-drone rules from failsafe.py, sized to this farm. The fleet's own
+    handover threshold normally sends drones home first; these are the
+    backstop (critical LAND, geofence, minimum RTL level). The same rules feed
+    every fleet drone's GuardedVehicle (safety review item 2)."""
+    spec = cfg.spec
+    hlat, hlon = plan.frame.to_latlon(*plan.home)
+    reach = max(dist(plan.home, p) for p in plan.boundary)
+    return SafetyConfig(
+        home_lat=hlat, home_lon=hlon, max_distance_m=reach + cfg.herding.exit_margin_m + 100.0,
+        rtl_battery_pct=spec.reserve_pct, land_battery_pct=max(5.0, spec.reserve_pct - 7.0),
+        return_reserve_pct=spec.reserve_pct * 0.5,
+        fallback_drain_pct_per_min=energy.drain_pct_per_s(spec) * 60.0,
+        boundary=[list(p) for p in cfg.boundary], link_loss_s=cfg.link_loss_s,
+    )
+
+
 class FleetCoordinator:
     def __init__(self, vehicles: dict[str, Vehicle], cfg: FleetConfig,
                  on_event: Callable[[dict], None] | None = None, safety: SafetyConfig | None = None,
@@ -427,18 +444,7 @@ class FleetCoordinator:
             self._rtl(s, f"battery {t.battery_pct:.0f}% at return threshold {th.must_leave_pct:.0f}%")
 
     def _default_safety(self) -> SafetyConfig:
-        """Per-drone rules from failsafe.py, sized to this farm. The fleet's own
-        handover threshold normally sends drones home first; these are the
-        backstop (critical LAND, geofence, minimum RTL level)."""
-        hlat, hlon = self.plan.frame.to_latlon(*self.plan.home)
-        reach = max(dist(self.plan.home, p) for p in self.plan.boundary)
-        return SafetyConfig(
-            home_lat=hlat, home_lon=hlon, max_distance_m=reach + self.cfg.herding.exit_margin_m + 100.0,
-            rtl_battery_pct=self.spec.reserve_pct, land_battery_pct=max(5.0, self.spec.reserve_pct - 7.0),
-            return_reserve_pct=self.spec.reserve_pct * 0.5,
-            fallback_drain_pct_per_min=energy.drain_pct_per_s(self.spec) * 60.0,
-            boundary=[list(p) for p in self.cfg.boundary], link_loss_s=self.cfg.link_loss_s,
-        )
+        return fleet_safety(self.cfg, self.plan)
 
     def _shared_failsafe(self, s: Slot, t) -> bool:
         """Apply failsafe.check(); True when it took the drone off duty."""

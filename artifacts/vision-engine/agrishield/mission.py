@@ -530,6 +530,9 @@ class MissionRunner:
             self._guard(m)
             t = self.v.telemetry()
             cmd = p.step(self._now(), (t.lat, t.lon) if t.lat is not None else None)
+            env = getattr(self.v, "envelope", None)
+            if env is not None:            # safety review item 2: brain buffers bind the guard too
+                env.set_buffers(p.buffers_latlon(), now=self._now())
             m.push_deg = p.state.push_deg
             if p.state.last is not None:
                 m.distance_m = round(haversine_m(t.lat, t.lon, p.state.last.lat, p.state.last.lon), 1)

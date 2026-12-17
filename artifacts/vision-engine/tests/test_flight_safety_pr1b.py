@@ -97,6 +97,7 @@ def test_search_holds_when_no_search_point_is_safe():
 
 def _guarded(**safety):
     v = SimVehicle(*HOME)
+    v._t.armed, v._t.mode, v._t.rel_alt_m = True, "GUIDED", 30.0   # airborne: the sim only takes goto in GUIDED
     return GuardedVehicle(v, SafetyConfig(home_lat=HOME[0], home_lon=HOME[1], max_distance_m=1500, **safety)), v
 
 

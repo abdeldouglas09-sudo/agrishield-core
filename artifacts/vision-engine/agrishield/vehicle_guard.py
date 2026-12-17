@@ -30,6 +30,7 @@ import time
 from . import failsafe
 from .config import SafetyConfig
 from .jsonlog import log_event
+from .safety_envelope import SafetyEnvelope
 from .vehicle import Telemetry, Vehicle
 
 SLOW_COMMAND_S = 1.0
@@ -43,6 +44,8 @@ class GuardedVehicle(Vehicle):
         self.rejected = 0
         self._link_up: bool | None = None
         self._last_rc: bool | None = None
+        origin = (safety.home_lat, safety.home_lon) if safety.home_lat is not None and safety.home_lon is not None else None
+        self.envelope = SafetyEnvelope(safety, origin)
 
     # Test / simulator helpers (simulate_link_loss, pilot_set_mode, ...) pass through.
     def __getattr__(self, name):
@@ -92,6 +95,10 @@ class GuardedVehicle(Vehicle):
     def _home(self) -> tuple[float, float] | None:
         return failsafe.home_of(self.inner.telemetry(), self.safety)
 
+    def _here(self) -> tuple[float, float] | None:
+        t = self.inner.telemetry()
+        return None if t.lat is None or t.lon is None else (t.lat, t.lon)
+
     def _alt(self, alt_m: float) -> float:
         return max(self.safety.min_alt_m, min(alt_m, self.safety.max_alt_m))
 
@@ -126,12 +133,16 @@ class GuardedVehicle(Vehicle):
     def takeoff(self, alt_m: float) -> bool:
         if self._pilot():
             return self._refuse("takeoff", "pilot has the drone (RC override)")
+        why = self.envelope.takeoff_problem(self._here())
+        if why:
+            return self._refuse("takeoff", why)
         return self._send("takeoff", self.inner.takeoff, self._alt(alt_m))
 
     def goto(self, lat: float, lon: float, alt_m: float) -> bool:
         if self._pilot():
             return self._refuse("goto", "pilot has the drone (RC override)", lat=lat, lon=lon)
-        why = failsafe.target_violation(lat, lon, self._alt(alt_m), self._home(), self.safety)
+        why = failsafe.target_violation(lat, lon, self._alt(alt_m), self._home(), self.safety) \
+            or self.envelope.leg_problem(self._here(), (lat, lon))
         if why:
             return self._refuse("goto", why, lat=lat, lon=lon, alt=alt_m)
         return self._send("goto", self.inner.goto, lat, lon, self._alt(alt_m))
@@ -185,10 +196,13 @@ class GuardedVehicle(Vehicle):
         if self._pilot():
             return self._refuse("upload_mission", "pilot has the drone (RC override)")
         home = self._home()
+        prev = self._here()
         for i, (lat, lon, alt) in enumerate(points):
-            why = failsafe.target_violation(lat, lon, self._alt(alt), home, self.safety)
+            why = failsafe.target_violation(lat, lon, self._alt(alt), home, self.safety) \
+                or self.envelope.leg_problem(prev, (lat, lon))
             if why:
                 return self._refuse("upload_mission", f"point {i}: {why}")
+            prev = (lat, lon)
         pts = [(lat, lon, self._alt(alt)) for lat, lon, alt in points]
         return self._send("upload_mission", self.inner.upload_mission, pts,
                           takeoff_alt_m=None if takeoff_alt_m is None else self._alt(takeoff_alt_m),
