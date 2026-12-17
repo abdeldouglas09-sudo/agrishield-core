@@ -37,9 +37,12 @@ from ..fleet.config import HerdingConfig
 from ..fleet.geometry import LocalFrame, bearing, contains, dist, offset
 from ..fleet.herding import herd_is_out, push_bearing
 from ..geo import haversine_m
-from .behavior_texas import Sighting
+from .behavior_texas import Sighting, kind_of
 from .brain import ExplainLog, TacticalBrain
 from .config import AutonomyConfig
+
+# A camera scene with hogs this recent (mission s) owns the brain's sounder membership.
+SCENE_FRESH_S = 3.0
 
 PHASES = ("patrol", "autonomous_intercept", "target_verify", "deterrence", "search")
 
@@ -120,6 +123,7 @@ class Pursuit:
                                        protected_xy=self.protected_xy, gate=gate, log=explain,
                                        habituation=habituation)
         self.drone_speed_ms = cfg.intercept_speed_ms
+        self._scene_at: float | None = None   # mission time of the last scene with hogs in it
 
     # ── Inputs ────────────────────────────────────────────────────────────────
 
@@ -142,7 +146,12 @@ class Pursuit:
                 self.state.rejected_jumps += 1
                 return False
         self.state.last = obs
-        if self.brain is not None:
+        # A bare single-point fix only reaches the brain when no full scene came
+        # in recently: otherwise it would replace the sounder's members (8 hogs
+        # with sizes) by one point and break adults / piglets, cohesion and the
+        # lead estimate. Found running tools/demo_texas_hog_mission.py on SITL.
+        scene_fresh = self._scene_at is not None and obs.seen_at - self._scene_at <= SCENE_FRESH_S
+        if self.brain is not None and not scene_fresh:
             self.brain.observe([Sighting("wild boar", obs.lat, obs.lon, obs.seen_at, obs.confidence, obs.source)],
                                obs.seen_at)
         return True
@@ -156,6 +165,8 @@ class Pursuit:
                 best = max(hogs, key=lambda s: s.confidence)
                 self.observe(Observation(best.lat, best.lon, best.t, best.confidence, best.source))
             return
+        if any(kind_of(x.label) == "hog" for x in sightings):
+            self._scene_at = now
         switched = self.brain.observe(sightings, now)
         tgt = self.brain.target()
         if tgt is None or tgt.last_seen < now - 1e-6 and not switched:

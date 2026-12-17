@@ -85,7 +85,9 @@ class FleetConfig:
     # Launch / charging pad. Defaults to the boundary centroid.
     home_lat: float | None = None
     home_lon: float | None = None
-    max_drones: int = 4                    # drones available on this farm (1-4 active)
+    # Drones available on this farm (1-4). v1 / Phase 1 is ONE drone (Abdel,
+    # 2026-12-17): default 1; `fleet_size` is accepted as the same setting.
+    max_drones: int = 1
     target_response_s: float = 120.0       # worst-case time from alert to drone over target
     # 4-drone split: "quadrants" (NE/SE/SW/NW, cut along the N-S and E-W axes;
     # ~30 % faster worst-case response on square farms) or "compass"
@@ -153,7 +155,13 @@ def _build(cls, data: Any, path: str):
 
 
 def load_fleet_config(data: dict | None) -> FleetConfig:
-    cfg = _build(FleetConfig, data or {}, "fleet")
+    data = dict(data or {})
+    if "fleet_size" in data:
+        size = data.pop("fleet_size")
+        if "max_drones" in data and data["max_drones"] != size:
+            raise FleetConfigError("fleet.fleet_size and fleet.max_drones disagree: set one of them")
+        data["max_drones"] = size
+    cfg = _build(FleetConfig, data, "fleet")
     if cfg.boundary and len(cfg.boundary) < 3:
         raise FleetConfigError("fleet.boundary needs at least 3 points")
     if cfg.four_sector_layout not in ("quadrants", "compass"):

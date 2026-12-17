@@ -146,8 +146,11 @@ logging:
   structured: true                # data/logs/{vision,decision,mavlink,errors}.jsonl
 
 # The multi-drone fleet stays in the code for later; off for the prototype.
+# v1 / Phase 1: ONE drone, fully standalone. The multi-drone fleet (sectors,
+# battery handover) stays off; the single `drone:` section above flies.
 fleet:
   enabled: false
+  fleet_size: 1                   # = max_drones; only read when enabled
 
 notify:
   telegram:

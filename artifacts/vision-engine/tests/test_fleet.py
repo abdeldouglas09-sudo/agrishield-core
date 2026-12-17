@@ -7,6 +7,7 @@ take well under a second each.  Run:  python -m pytest tests/test_fleet.py -q
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import pytest
 
@@ -314,3 +315,23 @@ def test_shared_failsafe_lands_in_place_on_critical_battery():
     assert "failsafe" in sim.kinds()
     sim.run(60)
     assert not v.armed and dist(pos, v.pos) < 15.0
+
+
+def test_v1_defaults_are_one_standalone_drone():
+    # Abdel, 2026-12-17: Phase 1 runs a single drone; the fleet is optional and off.
+    from agrishield.config import AppConfig
+    from agrishield.fleet.config import FleetConfigError, load_fleet_config
+
+    assert FleetConfig().max_drones == 1 and FleetConfig().enabled is False
+    assert load_fleet_config({"fleet_size": 1}).max_drones == 1
+    assert load_fleet_config({"fleet_size": 3}).max_drones == 3
+    with pytest.raises(FleetConfigError):
+        load_fleet_config({"fleet_size": 2, "max_drones": 3})
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    for example in ("config.example.yaml", "config.f450.example.yaml"):
+        section = yaml.safe_load((root / example).read_text(encoding="utf-8"))["fleet"]
+        fc = load_fleet_config(section)
+        assert fc.enabled is False and fc.max_drones == 1, example
+    assert AppConfig().fleet_config() is None   # no fleet section at all: single drone

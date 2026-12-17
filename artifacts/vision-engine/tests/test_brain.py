@@ -284,3 +284,21 @@ def test_unresponsive_sounder_makes_the_brain_switch_tactics():
     switches = [e for e in feed if e["kind"] == "tactic" and "no reaction" in e["text"]]
     assert len(switches) >= 2
     assert len({e["data"]["tactic"] for e in switches}) >= 2
+
+
+def test_single_point_updates_do_not_shrink_a_scene_sounder():
+    # Seen on the AI Command page during the SITL demo: the mission's one-point
+    # target updates replaced the 8 hogs of the camera scene, so the page showed
+    # "adults / piglets 1 / 0" and cohesion 1.00.
+    boundary, crops = farm(HOME)
+    safety = SafetyConfig(boundary=boundary, boundary_margin_m=150, max_distance_m=600)
+    p = Pursuit(AutonomyConfig(enabled=True, protected_zones=crops), home=HOME, boundary=boundary,
+                max_alt_m=120, fence_violation=lambda a, b, c: target_violation(a, b, c, HOME, safety), now=0.0)
+    members = [(0, 4, 1.5), (-3, 1, 1.4), (3, 0, 1.4), (-2, -3, 1.3), (2, -4, 1.3), (-1, -1, 0.6), (1, -2, 0.55),
+               (0, -5, 0.6)]
+    for t in range(6):
+        p.observe_scene([Sighting("feral hog", *ll(100 + dx, -100 + dy), float(t), 0.8, "thermal", size_m=s,
+                                  thermal=True) for dx, dy, s in members], float(t))
+        p.observe(Observation(*ll(100, -96), seen_at=float(t) + 0.5, confidence=0.8))
+    m = p.brain.target_motion()
+    assert p.brain.target().size == 8 and (m.adults, m.piglets) == (5, 3) and m.cohesion < 1.0

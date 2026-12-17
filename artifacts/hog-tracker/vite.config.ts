@@ -66,6 +66,20 @@ export default defineConfig({
     fs: {
       strict: true,
     },
+    // On Replit the workspace router sends /api to the API server (port 8080).
+    // Run anywhere else (laptop, WSL) the dev server has to forward it itself,
+    // WebSocket (/api/ws) included. API_URL overrides the target.
+    ...(process.env.REPL_ID === undefined
+      ? {
+          proxy: {
+            "/api": {
+              target: process.env.API_URL ?? "http://127.0.0.1:8080",
+              changeOrigin: true,
+              ws: true,
+            },
+          },
+        }
+      : {}),
   },
   preview: {
     port,

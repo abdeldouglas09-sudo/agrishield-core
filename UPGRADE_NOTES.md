@@ -4,6 +4,20 @@ Date: 2026-12-15. Builds on PR 8 (autonomous pursuit, knowledge base, flight gua
 Architecture unchanged: **Python (`artifacts/vision-engine`) owns flight, MAVLink, sim, failsafes and vision;
 TypeScript only shows state and forwards operator commands.** Single F450 first; the fleet code stays modular.
 
+> **Corrections (2026-12-17, after the first live SITL run).** For a live simulated mission follow
+> [`LIVE_SIM_GUIDE.md`](LIVE_SIM_GUIDE.md); it replaces sections A and B below. What was wrong here:
+> - Test count: `requirements.txt` installs `ultralytics`, so one dataset test is skipped on a normal install:
+>   it was **201 passed + 1 skipped** (202 collected), not 202 passed. Now 209 passed + 1 skipped.
+> - "By hand" launch did not work outside Replit: the api-server needs `PORT=8080`; it crashed at start without
+>   an OpenAI key (fixed: the key is only needed by the image hog-check features); and the dashboard's dev
+>   server did not forward `/api` + `/api/ws` to the api-server (fixed: vite proxy when not on Replit).
+> - **v1 is one standalone drone** (Abdel, 2026-12-17): the fleet stays off by default; `fleet.fleet_size`
+>   (= `max_drones`) now defaults to 1 and both example configs say `enabled: false, fleet_size: 1`.
+> - "Not verified: SITL" is no longer true: the engine flew ArduPilot Copter-4.6.3 SITL end to end
+>   (`tools/demo_texas_hog_mission.py`). That run found and fixed: arming refused while the EKF settles
+>   (now retried up to 45 s), a false 99 % packet-loss alarm through MAVProxy, and the herd shrinking to one
+>   animal in the brain (adults / piglets / cohesion wrong on AI Command).
+
 ## ملخص بالعربي
 
 - **عقل تكتيكي جديد** للمطاردة: يتتبع القطيع (السرعة، الاتجاه، تماسك المجموعة، الحيوان الأمامي)، يتنبأ وين رح يهرب
@@ -140,7 +154,7 @@ RTL on battery heat, launch refused in wind, the three API endpoints), `tests/te
 MegaDetector merge, site split, dry run, YOLO remap, piglet heuristic, augmentations, training status, benchmark).
 The AI Command page was rendered in Chromium against data from a real simulated engagement.
 
-**Not verified:** a flight against ArduPilot SITL (no SITL in this container), and real hardware.
+**Not verified:** real hardware. (ArduPilot SITL: verified 2026-12-17, see the corrections at the top.)
 
 ## Tomorrow morning: launch commands
 
@@ -152,8 +166,8 @@ same one from the shell environment).
 ```bash
 # 1) Replit "Run" starts the API server (8080) and the dashboard (web). Or by hand:
 pnpm install
-pnpm --filter @workspace/db run push                  # first time only
-pnpm --filter @workspace/api-server run dev            # terminal 1
+pnpm --filter @workspace/db run push                  # first time only (needs DATABASE_URL)
+PORT=8080 pnpm --filter @workspace/api-server run dev  # terminal 1
 PORT=23028 BASE_PATH=/ pnpm --filter @workspace/hog-tracker run dev   # terminal 2
 
 # 2) Python engine, terminal 3 (Replit Shell)
@@ -167,12 +181,15 @@ python -m agrishield --config config.yaml              # engine + its own page o
 
 Open the dashboard → **AI Command**. When the detector confirms a hog in the sample video the simulated drone
 launches on its own and the reasoning feed fills (the first start downloads the YOLOE weights). Quick check without cameras: `python -m agrishield.autonomy.demo` (night thermal-confirmed
-engagement in the terminal).
+engagement in the terminal), or `python tools/demo_texas_hog_mission.py` (same, streamed to AI Command; do not
+run it next to `python -m agrishield`, both use port 8090).
 
 Same MAVLink code path without SITL: `python -m agrishield.mock_autopilot` in another shell and
 `SIM_DRONE=udpin:0.0.0.0:14550` in `.env`.
 
 ### B. ArduPilot SITL (on the laptop: Linux or WSL2; SITL does not run natively on Windows)
+
+Full, tested steps: [`LIVE_SIM_GUIDE.md`](LIVE_SIM_GUIDE.md). Short version:
 
 ```bash
 # once: git clone --recurse-submodules https://github.com/ArduPilot/ardupilot && cd ardupilot && Tools/environment_install/install-prereqs-ubuntu.sh -y
