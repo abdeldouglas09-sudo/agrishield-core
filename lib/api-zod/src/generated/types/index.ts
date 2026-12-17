@@ -6,6 +6,8 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from './aiExplanation';
+export * from './aiExplanationData';
 export * from './apiError';
 export * from './camera';
 export * from './cameraInput';
@@ -19,16 +21,29 @@ export * from './detectionInput';
 export * from './detectionStats';
 export * from './dispatch';
 export * from './dispatchStatus';
+export * from './droneAi';
+export * from './droneAiBrain';
+export * from './droneAiHabituation';
+export * from './droneAiPayload';
 export * from './droneCommand';
 export * from './droneCommandInput';
 export * from './droneCommandInputCommand';
 export * from './droneCommandStatus';
+export * from './droneHealth';
+export * from './droneHealthEventsItem';
+export * from './droneHealthFailsafe';
+export * from './droneHealthResilience';
 export * from './droneLink';
 export * from './droneLinkFailsafe';
 export * from './droneLinkLink';
 export * from './droneLinkMission';
+export * from './droneModel';
+export * from './droneModelBench';
+export * from './droneModelDataset';
+export * from './droneModelTraining';
 export * from './droneStatus';
 export * from './droneStatusTrackingMode';
+export * from './getDroneAiParams';
 export * from './healthStatus';
 export * from './listDetectionsParams';
 export * from './listDispatchesParams';

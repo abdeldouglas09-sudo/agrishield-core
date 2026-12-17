@@ -2,9 +2,17 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import { droneStatusTable, droneCommandsTable } from "@workspace/db";
 import { desc, eq } from "drizzle-orm";
-import { SendDroneCommandBody } from "@workspace/api-zod";
+import { GetDroneAiQueryParams, SendDroneCommandBody } from "@workspace/api-zod";
 import { simController } from "../lib/sim-controller";
-import { FlightEngineError, trackingModeFor, type EngineCommand, type FleetCommand } from "../lib/flight-engine";
+import {
+  FlightEngineError,
+  toDashboardAi,
+  toDashboardHealth,
+  toDashboardModel,
+  trackingModeFor,
+  type EngineCommand,
+  type FleetCommand,
+} from "../lib/flight-engine";
 import { logger } from "../lib/logger";
 
 // ─── Drone routes ─────────────────────────────────────────────────────────────
@@ -104,6 +112,48 @@ router.get("/link", (_req, res) => {
     mission: engine.reachable ? (s?.missions?.mission ?? null) : null,
     failsafe: engine.reachable ? (s?.failsafe ?? null) : null,
   });
+});
+
+/** Tactical AI brain: target, threat ranking, predicted escape, push, tactic, explanation feed. */
+router.get("/ai", async (req, res) => {
+  const engine = simController.engine;
+  const q = GetDroneAiQueryParams.safeParse(req.query);
+  const since = q.success ? (q.data.since ?? 0) : 0;
+  if (!engine.reachable) {
+    res.json(toDashboardAi(null, false));
+    return;
+  }
+  try {
+    res.json(toDashboardAi(await engine.ai(since), true));
+  } catch (err) {
+    // Fall back to the last 2 Hz poll (it carries the latest explanations).
+    const cached = engine.lastStatus?.ai ?? null;
+    const out = toDashboardAi(cached, engine.reachable);
+    out.explanations = out.explanations.filter((e) => e.seq > since);
+    logger.debug({ err: err instanceof Error ? err.message : String(err) }, "AI status from cache");
+    res.json(out);
+  }
+});
+
+/** Failsafe + resilience: link quality, wind / gusts, battery heat, fence look-ahead, camera / thermal feeds. */
+router.get("/health", (_req, res) => {
+  const engine = simController.engine;
+  res.json(toDashboardHealth(engine.reachable ? engine.lastStatus?.health : null, engine.reachable));
+});
+
+/** Detector model, dataset, training and benchmark (precision, recall, false-alarm rate). */
+router.get("/model", async (_req, res) => {
+  const engine = simController.engine;
+  if (!engine.reachable) {
+    res.json(toDashboardModel(null, false));
+    return;
+  }
+  try {
+    res.json(toDashboardModel(await engine.model(), true));
+  } catch (err) {
+    const status = err instanceof FlightEngineError ? (err.status === 409 ? 409 : 502) : 502;
+    res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 router.post("/commands", async (req, res) => {

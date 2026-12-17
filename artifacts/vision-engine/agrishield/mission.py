@@ -33,11 +33,15 @@ from typing import Callable
 
 from . import failsafe
 from .autonomy.config import AutonomyConfig
+from .autonomy.behavior_texas import Sighting
+from .autonomy.brain import ExplainLog
 from .autonomy.pursuit import Observation, Pursuit
+from .autonomy.tactics import HabituationStore
 from .config import DroneConfig, SafetyConfig
 from .failsafe import PILOT_MODES, RECOVERY_MODES  # noqa: F401  (re-exported for the fleet runner)
 from .geo import haversine_m
 from .jsonlog import log_event
+from .payload import Payload
 from .vehicle import Vehicle
 
 log = logging.getLogger(__name__)
@@ -102,6 +106,7 @@ class MissionRunner:
         on_change: Callable[[Mission], None] | None = None,
         time_scale: float = 1.0,
         autonomy: AutonomyConfig | None = None,
+        resilience=None,
     ):
         self.v = vehicle
         self.cfg = drone
@@ -120,6 +125,14 @@ class MissionRunner:
         self._last_launch = 0.0
         self.history: deque[Mission] = deque(maxlen=50)
         self.drain = failsafe.DrainEstimator(safety.fallback_drain_pct_per_min, time_scale)
+        # Tactical brain support: one explanation feed and one habituation record
+        # for every engagement, and the deterrence payload (none fitted = no-op).
+        self.explain = ExplainLog()
+        self.habituation = HabituationStore(self.autonomy.texas.habituation_file or None)
+        self.payload = Payload(vehicle, self.autonomy.payload)
+        # Shared with the failsafe monitor (resilience.py): link quality, wind,
+        # battery temperature, fence look-ahead. None = classic rules only.
+        self.resilience = resilience
 
     # ── Public ────────────────────────────────────────────────────────────────
 
@@ -198,6 +211,35 @@ class MissionRunner:
             m.target.lat, m.target.lon = lat, lon
             m.target_updates += 1
 
+    def observe_scene(self, sightings: list[Sighting]) -> None:
+        """All located sightings of the moment (any class) for the tactical
+        brain; mission time is stamped here so cameras need no clock."""
+        with self._lock:
+            p = self._pursuit
+        if p is None:
+            return
+        now = self._now()
+        for s in sightings:
+            s.t = now
+        p.observe_scene(sightings, now)
+
+    def ai_status(self, since: int = 0) -> dict:
+        with self._lock:
+            p = self._pursuit
+        brain = p.brain.status() if p is not None and p.brain is not None else None
+        return {
+            "enabled": self.autonomy.enabled,
+            "brain_enabled": self.autonomy.texas.enabled,
+            "active": brain is not None,
+            "phase": p.state.phase if p is not None else None,
+            "brain": brain,
+            "habituation": self.habituation.summary(),
+            "payload": self.payload.status(),
+            "terrain_features": len(self.autonomy.texas.terrain),
+            "last_seq": self.explain.last_seq,
+            "explanations": self.explain.since(since, 60),
+        }
+
     def recall(self) -> bool:
         if not self.busy:
             return False
@@ -212,6 +254,7 @@ class MissionRunner:
             "cooldown_s": round(self.cooldown_remaining()),
             "autonomy": self.autonomy.enabled,
             "pursuit": self.pursuit_status(),
+            "ai": {"last_seq": self.explain.last_seq, "recent": self.explain.since(max(self.explain.last_seq - 15, 0))},
             "history": [h.to_dict() for h in list(self.history)[:20]],
         }
 
@@ -260,6 +303,10 @@ class MissionRunner:
             return False, f"الطيار يتحكم بالدرون يدوياً ({t.mode})"
         if airborne and t.mode in RECOVERY_MODES:
             return False, f"الدرون في وضع {t.mode}"
+        if self.resilience is not None:
+            blockers = self.resilience.launch_blockers()
+            if blockers and not airborne:
+                return False, "لا إقلاع: " + "، ".join(blockers)
         if not airborne and not self.cfg.auto_takeoff:
             return False, "الدرون على الأرض والإقلاع التلقائي (auto_takeoff) معطّل"
         return True, ""
@@ -287,7 +334,8 @@ class MissionRunner:
             raise _Abort("cancelled", f"الطيار غيّر الوضع إلى {t.mode}، أوقفت المهمة", go_home=False)
         if t.armed:
             self.drain.add(t.battery_pct)
-            d = failsafe.check(t, self._home_or_none(), self.safety, self.cfg.cruise_speed_ms, self.drain.rate())
+            d = failsafe.check(t, self._home_or_none(), self.safety, self.cfg.cruise_speed_ms, self.drain.rate(),
+                               resilience=self.resilience)
             if d is not None:
                 raise _Abort("failed", d.reason, go_home=True, mode="LAND" if d.action == "land" else GO_HOME_MODE)
         if m.launched_at and (time.time() - m.launched_at) * self.time_scale > self.safety.max_mission_s:
@@ -390,6 +438,10 @@ class MissionRunner:
             log.exception("mission #%d crashed", m.id)
             self._go_home(m, "failed", f"خطأ داخلي: {exc}")
         finally:
+            try:
+                self.payload.off(self._now())
+            except Exception:
+                log.exception("payload off failed")
             with self._lock:
                 self.history.appendleft(m)
                 self._current = None
@@ -434,7 +486,8 @@ class MissionRunner:
         p = Pursuit(
             a, home=home, boundary=self.safety.boundary, max_alt_m=self.safety.max_alt_m,
             fence_violation=lambda la, lo, al: failsafe.target_violation(la, lo, al, self._home_or_none(), self.safety),
-            now=self._now(),
+            now=self._now(), explain=self.explain, habituation=self.habituation,
+            gate=max(a.engage_min_conf, self.safety.min_dispatch_conf),
         )
         p.observe(Observation(m.target.lat, m.target.lon, self._now(), m.target.confidence, m.target.camera))
         with self._lock:
@@ -454,10 +507,17 @@ class MissionRunner:
                 m.distance_m = round(haversine_m(t.lat, t.lon, p.state.last.lat, p.state.last.lon), 1)
             if cmd.phase != m.state:
                 self._phase(m, cmd.phase, cmd.note)
+            if p.brain is not None:
+                p.brain.battery(self._engage_budget_s(t))
             if cmd.done:
                 m.outcome = cmd.done
+                self.payload.off(self._now())
+                self.explain.add("phase", f"engagement over: {cmd.done} ({cmd.note})", None, mission=m.id)
                 self._go_home(m, "completed", cmd.note)
                 return
+            if cmd.tactic or self.payload.light != "off" or self.payload.sound != "off":
+                self.payload.apply(cmd.light, cmd.sound, self._now())
+            self.payload.tick(self._now())
             if cmd.goto is not None:
                 moved = sent is None or haversine_m(sent[0], sent[1], cmd.goto[0], cmd.goto[1]) > 3.0 \
                     or abs(sent[2] - cmd.goto[2]) > 1.0
@@ -471,14 +531,28 @@ class MissionRunner:
                                   speed=cmd.speed_ms, note=cmd.note, push_deg=p.state.push_deg)
                     sent, last_goto = cmd.goto, time.monotonic()
             elif sent is not None:
-                # The next waypoint would break the geofence: stop and keep watching.
+                # The next waypoint would break the geofence (or pass over protected
+                # animals, brain): stop and keep watching.
                 log_event("decision", "fence_hold", mission=m.id, phase=cmd.phase,
-                          reason="next waypoint outside geofence")
+                          reason="next waypoint outside geofence or inside a protection buffer")
                 self.v.goto(t.lat, t.lon, max(t.rel_alt_m, a.min_alt_m))
                 sent = None
             if cmd.look_at is not None:
                 self.v.look_at(*cmd.look_at)
             self._sleep(0.5)
+
+    def _engage_budget_s(self, t) -> float | None:
+        """Seconds of engagement left before the battery reaches the return threshold."""
+        if t.battery_pct is None or t.lat is None:
+            return None
+        home = self._home_or_none()
+        d = haversine_m(home[0], home[1], t.lat, t.lon) if home else 0.0
+        rate = self.drain.rate()
+        if rate <= 0:
+            return None
+        need = failsafe.return_need_pct(d, t.rel_alt_m, self.safety, self.cfg.cruise_speed_ms, rate,
+                                        resilience=self.resilience)
+        return (t.battery_pct - max(need, self.safety.rtl_battery_pct)) / rate
 
     def tune(self, **scales) -> dict | None:
         """Knowledge-base tuning for the running pursuit (bounded in Pursuit.tune)."""

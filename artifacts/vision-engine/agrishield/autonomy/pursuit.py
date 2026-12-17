@@ -37,6 +37,8 @@ from ..fleet.config import HerdingConfig
 from ..fleet.geometry import LocalFrame, bearing, contains, dist, offset
 from ..fleet.herding import herd_is_out, push_bearing
 from ..geo import haversine_m
+from .behavior_texas import Sighting
+from .brain import ExplainLog, TacticalBrain
 from .config import AutonomyConfig
 
 PHASES = ("patrol", "autonomous_intercept", "target_verify", "deterrence", "search")
@@ -59,6 +61,9 @@ class Command:
     speed_ms: float | None = None
     done: str = ""          # non-empty: pursuit over, with this reason
     note: str = ""          # why (shown on the dashboard)
+    tactic: str = ""        # deterrence tactic (tactics.py), "" outside deterrence
+    light: str = "off"      # payload wanted by the tactic
+    sound: str = "off"
 
 
 @dataclass
@@ -91,6 +96,9 @@ class Pursuit:
         max_alt_m: float,
         fence_violation: Callable[[float, float, float], str],
         now: float,
+        explain: ExplainLog | None = None,
+        habituation=None,
+        gate: float = 0.5,
     ):
         self.cfg = cfg
         self.base = cfg
@@ -106,6 +114,12 @@ class Pursuit:
                                      exit_margin_m=cfg.exit_margin_m)
         self.state = PursuitState(phase="autonomous_intercept", phase_since=now, engaged_at=now)
         self.state.history.append((now, "autonomous_intercept"))
+        self.brain: TacticalBrain | None = None
+        if cfg.texas.enabled:
+            self.brain = TacticalBrain(cfg, frame=self.frame, boundary_xy=self.boundary_xy,
+                                       protected_xy=self.protected_xy, gate=gate, log=explain,
+                                       habituation=habituation)
+        self.drone_speed_ms = cfg.intercept_speed_ms
 
     # ── Inputs ────────────────────────────────────────────────────────────────
 
@@ -128,7 +142,36 @@ class Pursuit:
                 self.state.rejected_jumps += 1
                 return False
         self.state.last = obs
+        if self.brain is not None:
+            self.brain.observe([Sighting("wild boar", obs.lat, obs.lon, obs.seen_at, obs.confidence, obs.source)],
+                               obs.seen_at)
         return True
+
+    def observe_scene(self, sightings: list[Sighting], now: float) -> None:
+        """Every located sighting of the moment (hogs, livestock, dogs, people).
+        The brain picks the target; its position becomes the pursuit's track."""
+        if self.brain is None:
+            hogs = [s for s in sightings if s.label.lower() in ("wild boar", "feral_hog", "hog")]
+            if hogs:
+                best = max(hogs, key=lambda s: s.confidence)
+                self.observe(Observation(best.lat, best.lon, best.t, best.confidence, best.source))
+            return
+        switched = self.brain.observe(sightings, now)
+        tgt = self.brain.target()
+        if tgt is None or tgt.last_seen < now - 1e-6 and not switched:
+            return
+        lat, lon = self.frame.to_latlon(*tgt.pos)
+        obs = Observation(lat, lon, tgt.last_seen, tgt.best_conf, "brain")
+        if switched:
+            self.state.last = obs            # a deliberate target switch is not a "jump"
+        else:
+            self.state.last = obs if self.state.last is None else self.state.last
+            last = self.state.last
+            if haversine_m(last.lat, last.lon, lat, lon) <= self.cfg.max_target_jump_m \
+                    or obs.seen_at - last.seen_at >= self.cfg.lost_after_s:
+                self.state.last = obs
+            else:
+                self.state.rejected_jumps += 1
 
     # ── Geometry ──────────────────────────────────────────────────────────────
 
@@ -138,21 +181,36 @@ class Pursuit:
     def _push(self, herd_xy) -> float:
         if self.boundary_xy:
             deg, _ = push_bearing(herd_xy, self.boundary_xy, self.protected_xy, self.herding)
-            return deg
-        origin = self.frame.to_xy(*self.home)
-        return bearing(origin, herd_xy) if dist(origin, herd_xy) > 1.0 else 0.0
+        else:
+            origin = self.frame.to_xy(*self.home)
+            deg = bearing(origin, herd_xy) if dist(origin, herd_xy) > 1.0 else 0.0
+        if self.brain is not None:
+            deg = self.brain.choose_push(herd_xy, deg).bearing_deg
+        return deg
 
     def herd_out(self, lat: float, lon: float) -> bool:
         if self.boundary_xy:
             return herd_is_out(self.frame.to_xy(lat, lon), self.boundary_xy, self.herding)
         return haversine_m(self.home[0], self.home[1], lat, lon) >= self.cfg.clear_distance_m
 
-    def _behind(self, lat: float, lon: float, standoff: float) -> tuple[float, float, float]:
-        """Driver slot: behind the herd, opposite the push direction."""
+    def _behind(self, lat: float, lon: float, standoff: float, lateral_deg: float = 0.0
+                ) -> tuple[float, float, float] | tuple[None, None, float]:
+        """Driver slot: behind the herd, opposite the push direction (optionally
+        swung sideways by a flanking tactic). With the brain, a slot inside a
+        livestock / people buffer is moved, or (None, None) = hold."""
         h = self.frame.to_xy(lat, lon)
         push = self._push(h)
         self.state.push_deg = round(push, 1)
-        return (*self.frame.to_latlon(*offset(h, push + 180.0, standoff)), push)
+        p = offset(h, push + 180.0 + lateral_deg, standoff)
+        if self.brain is not None:
+            q = self.brain.safe_point(p, h, standoff, push)
+            if q is None:
+                return None, None, push
+            p = q
+        return (*self.frame.to_latlon(*p), push)
+
+    def _goto(self, lat, lon, alt):
+        return None if lat is None else self._safe_goto(lat, lon, alt)
 
     def _safe_goto(self, lat: float, lon: float, alt: float) -> tuple[float, float, float] | None:
         if self.fence_violation(lat, lon, alt):
@@ -194,8 +252,15 @@ class Pursuit:
                 st.enter("autonomous_intercept", now)
                 # Aim at the driver slot, not at the hogs: arriving from behind
                 # pushes them the right way instead of scattering them inward.
-                lat, lon, _ = self._behind(obs.lat, obs.lon, c.standoff_m)
-                return Command("autonomous_intercept", self._safe_goto(lat, lon, self._alt(c.intercept_alt_m)),
+                # The brain leads a moving herd: aim where it will be on arrival.
+                alat, alon = obs.lat, obs.lon
+                if self.brain is not None and drone is not None:
+                    aim, _ = self.brain.intercept_aim(self.frame.to_xy(obs.lat, obs.lon),
+                                                      self.frame.to_xy(*drone), c.intercept_speed_ms)
+                    alat, alon = self.frame.to_latlon(*aim)
+                    self.brain.predict(self.frame.to_xy(obs.lat, obs.lon), self.frame.to_xy(*drone), disturbed=False)
+                lat, lon, _ = self._behind(alat, alon, c.standoff_m)
+                return Command("autonomous_intercept", self._goto(lat, lon, self._alt(c.intercept_alt_m)),
                                (obs.lat, obs.lon), c.intercept_speed_ms, note=f"اعتراض: {d:.0f} م")
             st.enter("target_verify", now)
 
@@ -204,10 +269,25 @@ class Pursuit:
             if now - st.phase_since >= c.track_confirm_s:
                 st.enter("deterrence", now)
             else:
-                return Command("target_verify", self._safe_goto(lat, lon, self._alt(c.track_alt_m)), (obs.lat, obs.lon),
+                if self.brain is not None and drone is not None:
+                    self.brain.predict(self.frame.to_xy(obs.lat, obs.lon), self.frame.to_xy(*drone), disturbed=True)
+                return Command("target_verify", self._goto(lat, lon, self._alt(c.track_alt_m)), (obs.lat, obs.lon),
                                c.track_speed_ms, note="يتتبع من الخلف")
 
         # deter
-        lat, lon, push = self._behind(obs.lat, obs.lon, c.standoff_m)
-        return Command("deterrence", self._safe_goto(lat, lon, self._alt(c.deter_alt_m)), (obs.lat, obs.lon),
-                       c.deter_speed_ms, note=f"يدفع القطيع باتجاه {push:.0f}°")
+        if self.brain is None:
+            lat, lon, push = self._behind(obs.lat, obs.lon, c.standoff_m)
+            return Command("deterrence", self._safe_goto(lat, lon, self._alt(c.deter_alt_m)), (obs.lat, obs.lon),
+                           c.deter_speed_ms, note=f"يدفع القطيع باتجاه {push:.0f}°")
+        h = self.frame.to_xy(obs.lat, obs.lon)
+        push = self._push(h)
+        tactic = self.brain.deter(now, h, push)
+        alt = c.min_alt_m if tactic.low else c.deter_alt_m
+        if self.brain.sensitive_near(h):
+            alt = max(alt, c.track_alt_m)   # livestock / people nearby: stay high, no stampede
+        lat, lon, push = self._behind(obs.lat, obs.lon, c.standoff_m, self.brain.tactics.lateral())
+        if drone is not None:
+            self.brain.predict(h, self.frame.to_xy(*drone), disturbed=True)
+        return Command("deterrence", self._goto(lat, lon, self._alt(alt)), (obs.lat, obs.lon),
+                       c.deter_speed_ms, note=f"يدفع القطيع باتجاه {push:.0f}° ({tactic.name})",
+                       tactic=tactic.name, light=tactic.light, sound=tactic.sound)

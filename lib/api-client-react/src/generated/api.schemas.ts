@@ -202,6 +202,110 @@ export interface DroneStatus {
   lastUpdated: string;
 }
 
+export type AiExplanationData = { [key: string]: unknown };
+
+export interface AiExplanation {
+  seq: number;
+  /** Unix time (s) */
+  at: number;
+  /** classify | target | predict | intercept | push | tactic | safety | phase | battery */
+  kind: string;
+  text: string;
+  /** @nullable */
+  confidence?: number | null;
+  data?: AiExplanationData;
+}
+
+/**
+ * target, threats, buffers, prediction, intercept, push, tactic, habituation, engage_budget_s
+ * @nullable
+ */
+export type DroneAiBrain = { [key: string]: unknown } | null;
+
+export type DroneAiHabituation = { [key: string]: unknown };
+
+export type DroneAiPayload = { [key: string]: unknown };
+
+export interface DroneAi {
+  engineReachable: boolean;
+  /** autonomy.enabled in the engine config */
+  enabled?: boolean;
+  brainEnabled?: boolean;
+  /** An engagement is running right now */
+  active: boolean;
+  /** @nullable */
+  phase?: string | null;
+  lastSeq: number;
+  /**
+     * target, threats, buffers, prediction, intercept, push, tactic, habituation, engage_budget_s
+     * @nullable
+     */
+  brain?: DroneAiBrain;
+  habituation?: DroneAiHabituation;
+  payload?: DroneAiPayload;
+  terrainFeatures?: number;
+  explanations: AiExplanation[];
+}
+
+/**
+ * @nullable
+ */
+export type DroneHealthFailsafe = { [key: string]: unknown } | null;
+
+/**
+ * link_state, loss_pct_recent, wind_mean_ms, wind_gust_ms, battery_temp_c, sensors, launch_blockers, limits
+ * @nullable
+ */
+export type DroneHealthResilience = { [key: string]: unknown } | null;
+
+export type DroneHealthEventsItem = { [key: string]: unknown };
+
+export interface DroneHealth {
+  engineReachable: boolean;
+  /** @nullable */
+  failsafe?: DroneHealthFailsafe;
+  /**
+     * link_state, loss_pct_recent, wind_mean_ms, wind_gust_ms, battery_temp_c, sensors, launch_blockers, limits
+     * @nullable
+     */
+  resilience?: DroneHealthResilience;
+  events: DroneHealthEventsItem[];
+}
+
+/**
+ * @nullable
+ */
+export type DroneModelDataset = { [key: string]: unknown } | null;
+
+/**
+ * @nullable
+ */
+export type DroneModelTraining = { [key: string]: unknown } | null;
+
+/**
+ * hog precision / recall, false_alarm_rate, livestock_as_hog, per condition
+ * @nullable
+ */
+export type DroneModelBench = { [key: string]: unknown } | null;
+
+export interface DroneModel {
+  engineReachable: boolean;
+  /** @nullable */
+  liveModel?: string | null;
+  classes?: string[];
+  /** @nullable */
+  dataset?: DroneModelDataset;
+  farmDatasetImages?: number;
+  /** @nullable */
+  training?: DroneModelTraining;
+  /**
+     * hog precision / recall, false_alarm_rate, livestock_as_hog, per condition
+     * @nullable
+     */
+  bench?: DroneModelBench;
+  missing: string[];
+}
+
 /**
  * @nullable
  */
@@ -612,6 +716,14 @@ limit?: number;
  * @nullable
  */
 sessionId?: number | null;
+};
+
+export type GetDroneAiParams = {
+/**
+ * Only explanations with seq greater than this
+ * @minimum 0
+ */
+since?: number;
 };
 
 export type ListDispatchesParams = {

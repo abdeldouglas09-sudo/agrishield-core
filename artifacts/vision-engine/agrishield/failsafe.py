@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass
 from typing import Callable
 
 from .config import SafetyConfig
-from .geo import haversine_m
+from .geo import bearing_deg, haversine_m
 from .vehicle import Telemetry, Vehicle
 
 log = logging.getLogger(__name__)
@@ -88,10 +88,15 @@ class DrainEstimator:
         self._samples.clear()
 
 
-def return_need_pct(distance_m: float, alt_m: float, safety: SafetyConfig, speed_ms: float, drain_pct_s: float) -> float:
-    """Battery % needed to fly `distance_m` home and land from `alt_m`, with wind margin and reserve."""
+def return_need_pct(distance_m: float, alt_m: float, safety: SafetyConfig, speed_ms: float, drain_pct_s: float,
+                    *, resilience=None, track_deg: float | None = None) -> float:
+    """Battery % needed to fly `distance_m` home and land from `alt_m`, with wind margin and reserve.
+    With a Resilience (resilience.py) the margin follows the measured wind and
+    the reserve grows for a cold pack."""
     seconds = distance_m / max(speed_ms, 1.0) + max(alt_m, 0.0) / LAND_SPEED_MS
-    return seconds * drain_pct_s * (1.0 + safety.wind_margin) + safety.return_reserve_pct
+    margin = safety.wind_margin if resilience is None else resilience.wind_margin(speed_ms, track_deg)
+    extra = 0.0 if resilience is None else resilience.extra_reserve_pct()
+    return seconds * drain_pct_s * (1.0 + margin) + safety.return_reserve_pct + extra
 
 
 def trip_need_pct(
@@ -177,13 +182,16 @@ def flight_violation(t: Telemetry, home: tuple[float, float] | None, safety: Saf
 
 def check(
     t: Telemetry, home: tuple[float, float] | None, safety: SafetyConfig, speed_ms: float, drain_pct_s: float,
+    *, resilience=None,
 ) -> Decision | None:
-    """What the drone must do right now for safety, or None. Only meaningful while armed and airborne."""
+    """What the drone must do right now for safety, or None. Only meaningful while armed and airborne.
+    With a Resilience, also: battery heat, wind / gusts, unstable link, predicted geofence breach."""
     if t.battery_pct is not None:
         if t.battery_pct <= safety.land_battery_pct:
             return Decision("land", "critical_battery", f"البطارية حرجة ({t.battery_pct:.0f}%)، هبوط فوري في المكان")
         dist = haversine_m(home[0], home[1], t.lat, t.lon) if home and t.lat is not None else 0.0
-        need = return_need_pct(dist, t.rel_alt_m, safety, speed_ms, drain_pct_s)
+        track = bearing_deg(t.lat, t.lon, home[0], home[1]) if home and t.lat is not None and dist > 1 else None
+        need = return_need_pct(dist, t.rel_alt_m, safety, speed_ms, drain_pct_s, resilience=resilience, track_deg=track)
         threshold = max(safety.rtl_battery_pct, need)
         if t.battery_pct <= threshold:
             return Decision(
@@ -193,6 +201,10 @@ def check(
     breach = flight_violation(t, home, safety)
     if breach:
         return Decision("rtl", "geofence", f"تجاوز السياج الجغرافي: {breach}، عودة إلى نقطة الإقلاع")
+    if resilience is not None:
+        for c in resilience.conditions(t, home):
+            if c.action == "rtl":
+                return Decision("rtl", c.kind, c.reason)
     return None
 
 
@@ -234,6 +246,7 @@ class FailsafeMonitor:
         mission_active: Callable[[], bool] = lambda: False,
         time_scale: float = 1.0,
         period_s: float = 1.0,
+        resilience=None,
     ):
         self.v = vehicle
         self.safety = safety
@@ -243,6 +256,7 @@ class FailsafeMonitor:
         self.time_scale = time_scale
         self.period_s = period_s
         self.drain = DrainEstimator(safety.fallback_drain_pct_per_min, time_scale)
+        self.resilience = resilience
         self.events: deque[FailsafeEvent] = deque(maxlen=50)
         self._latched: set[str] = set()
         self._lost_since: float | None = None
@@ -271,8 +285,10 @@ class FailsafeMonitor:
         t = self.v.telemetry()
         home = home_of(t, self.safety)
         dist = haversine_m(home[0], home[1], t.lat, t.lon) if home and t.lat is not None else None
-        need = return_need_pct(dist or 0.0, t.rel_alt_m, self.safety, self.return_speed_ms, self.drain.rate())
+        need = return_need_pct(dist or 0.0, t.rel_alt_m, self.safety, self.return_speed_ms, self.drain.rate(),
+                               resilience=self.resilience)
         return {
+            "resilience": self.resilience.status() if self.resilience is not None else None,
             "link_lost": self._link_lost,
             "pilot_override": self._pilot,
             "battery_pct": t.battery_pct,
@@ -285,6 +301,17 @@ class FailsafeMonitor:
     def evaluate(self) -> None:
         t = self.v.telemetry()
         now = time.monotonic()
+        if self.resilience is not None:
+            try:
+                link = self.v.link_health()
+            except Exception:
+                link = None
+            prev = self.resilience.link_state
+            self.resilience.update(t, link, now)
+            st = self.resilience.link_state
+            if st != prev and st in ("flapping", "degraded"):
+                self._fire("link_" + st, "none", "الاتصال غير مستقر: " + ("ينقطع ويعود" if st == "flapping"
+                                                                       else f"فقدان {self.resilience.loss_pct_recent}% من الحزم"))
 
         # Link
         if not t.connected:
@@ -316,9 +343,11 @@ class FailsafeMonitor:
             self._fire("pilot_override", "none", f"الطيار يتحكم يدوياً ({t.mode})، النظام لن يرسل أوامر")
         self._pilot = pilot
 
-        d = check(t, home_of(t, self.safety), self.safety, self.return_speed_ms, self.drain.rate())
+        d = check(t, home_of(t, self.safety), self.safety, self.return_speed_ms, self.drain.rate(),
+                  resilience=self.resilience)
         if d is None:
-            self._latched.discard("geofence")
+            for k in ("geofence", "geofence_predicted", "wind_abort", "gust_abort", "link_unstable"):
+                self._latched.discard(k)
             return
         if d.kind in self._latched:
             return

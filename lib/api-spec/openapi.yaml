@@ -142,6 +142,53 @@ paths:
               schema:
                 $ref: "#/components/schemas/DroneLink"
 
+  /drone/ai:
+    get:
+      operationId: getDroneAi
+      tags: [drone]
+      summary: Tactical AI brain state (target, threats, predicted escape, push, tactic) and its explanation feed
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: Only explanations with seq greater than this
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: AI brain state as reported by the Python flight engine
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DroneAi"
+
+  /drone/health:
+    get:
+      operationId: getDroneHealth
+      tags: [drone]
+      summary: Failsafe and resilience state (link quality, wind and gusts, battery heat, fence look-ahead, camera and thermal feeds)
+      responses:
+        "200":
+          description: Health as reported by the Python flight engine
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DroneHealth"
+
+  /drone/model:
+    get:
+      operationId: getDroneModel
+      tags: [drone]
+      summary: Detector model, dataset, training and benchmark status (accuracy and false-positive rates)
+      responses:
+        "200":
+          description: Model status as reported by the Python flight engine
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DroneModel"
+
   /drone/commands:
     post:
       operationId: sendDroneCommand
@@ -813,6 +860,109 @@ components:
         - isTracking
         - trackingMode
         - lastUpdated
+
+    AiExplanation:
+      type: object
+      properties:
+        seq:
+          type: integer
+        at:
+          type: number
+          description: Unix time (s)
+        kind:
+          type: string
+          description: classify | target | predict | intercept | push | tactic | safety | phase | battery
+        text:
+          type: string
+        confidence:
+          type: ["number", "null"]
+        data:
+          type: object
+          additionalProperties: true
+      required: [seq, at, kind, text]
+
+    DroneAi:
+      type: object
+      properties:
+        engineReachable:
+          type: boolean
+        enabled:
+          type: boolean
+          description: autonomy.enabled in the engine config
+        brainEnabled:
+          type: boolean
+        active:
+          type: boolean
+          description: An engagement is running right now
+        phase:
+          type: ["string", "null"]
+        lastSeq:
+          type: integer
+        brain:
+          type: ["object", "null"]
+          additionalProperties: true
+          description: target, threats, buffers, prediction, intercept, push, tactic, habituation, engage_budget_s
+        habituation:
+          type: object
+          additionalProperties: true
+        payload:
+          type: object
+          additionalProperties: true
+        terrainFeatures:
+          type: integer
+        explanations:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiExplanation"
+      required: [engineReachable, active, lastSeq, explanations]
+
+    DroneHealth:
+      type: object
+      properties:
+        engineReachable:
+          type: boolean
+        failsafe:
+          type: ["object", "null"]
+          additionalProperties: true
+        resilience:
+          type: ["object", "null"]
+          additionalProperties: true
+          description: link_state, loss_pct_recent, wind_mean_ms, wind_gust_ms, battery_temp_c, sensors, launch_blockers, limits
+        events:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+      required: [engineReachable, events]
+
+    DroneModel:
+      type: object
+      properties:
+        engineReachable:
+          type: boolean
+        liveModel:
+          type: ["string", "null"]
+        classes:
+          type: array
+          items:
+            type: string
+        dataset:
+          type: ["object", "null"]
+          additionalProperties: true
+        farmDatasetImages:
+          type: integer
+        training:
+          type: ["object", "null"]
+          additionalProperties: true
+        bench:
+          type: ["object", "null"]
+          additionalProperties: true
+          description: hog precision / recall, false_alarm_rate, livestock_as_hog, per condition
+        missing:
+          type: array
+          items:
+            type: string
+      required: [engineReachable, missing]
 
     DroneLink:
       type: object

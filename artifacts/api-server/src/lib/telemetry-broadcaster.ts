@@ -17,6 +17,7 @@ export type WsMessageType =
   | "stats"
   | "dispatch"
   | "camera_updated"
+  | "ai"
   | "ping";
 
 export interface WsMessage {

@@ -11,9 +11,16 @@ import { VISION_ENGINE_URL, VISION_TOKEN_HEADER, visionEngineToken } from "./vis
 //   GET  {VISION_ENGINE_URL}/api/drone           polled at 2 Hz
 //   POST {VISION_ENGINE_URL}/api/drone/command   rtl | land | hold | abort | recall | disarm | force_disarm | set_mode
 //   POST {VISION_ENGINE_URL}/api/drone/dispatch  fly to a target (a mission on the engine)
+//   GET  {VISION_ENGINE_URL}/api/drone/ai        tactical brain + explanation feed (?since=seq)
+//   GET  {VISION_ENGINE_URL}/api/drone/model     detector model / dataset / training / benchmark
+//
+// The 2 Hz status poll also carries `ai` (last explanations) and `health`
+// (failsafe + resilience). New explanations are emitted as "ai_explain" so the
+// WebSocket can stream the AI's reasoning to the dashboard live.
 //
 // Events: "telemetry"(DroneTelemetry), "status"(EngineDroneStatus),
-//         "reachable"(boolean), "drone_connection"(boolean), "mission"(EngineMission)
+//         "reachable"(boolean), "drone_connection"(boolean), "mission"(EngineMission),
+//         "ai_explain"(EngineExplanation)
 
 export type EngineCommand = "rtl" | "land" | "hold" | "abort" | "recall" | "disarm" | "force_disarm" | "set_mode";
 
@@ -57,6 +64,46 @@ export interface EngineMission {
   distance_m: number | null;
 }
 
+/** One line of the tactical brain's reasoning (agrishield/autonomy/brain.py Explanation). */
+export interface EngineExplanation {
+  seq: number;
+  at: number;
+  kind: string;
+  text: string;
+  confidence: number | null;
+  data?: Record<string, unknown>;
+}
+
+/** MissionRunner.ai_status() in the engine. */
+export interface EngineAi {
+  enabled: boolean;
+  brain_enabled?: boolean;
+  active: boolean;
+  phase: string | null;
+  brain: Record<string, unknown> | null;
+  habituation?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+  terrain_features?: number;
+  last_seq: number;
+  explanations: EngineExplanation[];
+}
+
+export interface EngineHealth {
+  failsafe: Record<string, unknown> | null;
+  resilience: Record<string, unknown> | null;
+  events: Record<string, unknown>[];
+}
+
+export interface EngineModelStatus {
+  live_model: string;
+  classes: string[];
+  dataset: Record<string, unknown> | null;
+  farm_dataset_images: number;
+  training: Record<string, unknown> | null;
+  bench: Record<string, unknown> | null;
+  missing: string[];
+}
+
 export interface EngineDroneStatus {
   enabled: boolean;
   type: "sim" | "mavlink" | "off";
@@ -66,6 +113,10 @@ export interface EngineDroneStatus {
   failsafe: Record<string, unknown> | null;
   /** Multi-drone fleet (fleet.enabled in the engine config), null when off. */
   fleet?: EngineFleetStatus | null;
+  /** Tactical brain summary with the latest explanations (null when the drone is off). */
+  ai?: EngineAi | null;
+  /** Failsafe + resilience (link quality, wind, battery heat, camera feeds). */
+  health?: EngineHealth | null;
 }
 
 export interface EngineFleetDrone {
@@ -102,6 +153,45 @@ export class FlightEngineError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
   }
+}
+
+/** Engine ai_status() -> dashboard DroneAi (openapi). */
+export function toDashboardAi(a: EngineAi | null | undefined, reachable: boolean) {
+  return {
+    engineReachable: reachable,
+    enabled: Boolean(a?.enabled),
+    brainEnabled: Boolean(a?.brain_enabled),
+    active: Boolean(a?.active),
+    phase: a?.phase ?? null,
+    lastSeq: a?.last_seq ?? 0,
+    brain: a?.brain ?? null,
+    habituation: a?.habituation ?? {},
+    payload: a?.payload ?? {},
+    terrainFeatures: a?.terrain_features ?? 0,
+    explanations: (a?.explanations ?? []).map((e) => ({ ...e, data: e.data ?? {} })),
+  };
+}
+
+export function toDashboardHealth(h: EngineHealth | null | undefined, reachable: boolean) {
+  return {
+    engineReachable: reachable,
+    failsafe: h?.failsafe ?? null,
+    resilience: h?.resilience ?? null,
+    events: h?.events ?? [],
+  };
+}
+
+export function toDashboardModel(m: EngineModelStatus | null | undefined, reachable: boolean) {
+  return {
+    engineReachable: reachable,
+    liveModel: m?.live_model ?? null,
+    classes: m?.classes ?? [],
+    dataset: m?.dataset ?? null,
+    farmDatasetImages: m?.farm_dataset_images ?? 0,
+    training: m?.training ?? null,
+    bench: m?.bench ?? null,
+    missing: m?.missing ?? ["dataset", "training", "bench"],
+  };
 }
 
 /** Map engine telemetry to the dashboard's DroneTelemetry shape. */
@@ -157,6 +247,7 @@ export class FlightEngineClient extends EventEmitter {
   private _lastOkAt: number | null = null;
   private _lastError: string | null = null;
   private _missionStates = new Map<number, string>();
+  private _aiSeq = 0;
 
   constructor(readonly baseUrl: string = VISION_ENGINE_URL, readonly pollMs = 500) {
     super();
@@ -195,6 +286,7 @@ export class FlightEngineClient extends EventEmitter {
       const t = toDashboardTelemetry(s);
       if (t && s.telemetry?.connected) this.emit("telemetry", t);
       this._emitMissionChanges(s);
+      this._emitExplanations(s);
     } catch (err) {
       this._lastError = err instanceof Error ? err.message : String(err);
       this._failures++;
@@ -216,6 +308,16 @@ export class FlightEngineClient extends EventEmitter {
       { ok: boolean; message: string };
   }
 
+  /** Brain state + explanations newer than `since` (GET /api/drone/ai). */
+  async ai(since = 0): Promise<EngineAi> {
+    return (await this._request("GET", `/api/drone/ai?since=${Math.max(0, Math.floor(since))}`, undefined, 3000)) as EngineAi;
+  }
+
+  /** Detector / dataset / training / benchmark status (GET /api/drone/model). */
+  async model(): Promise<EngineModelStatus> {
+    return (await this._request("GET", "/api/drone/model", undefined, 5000)) as EngineModelStatus;
+  }
+
   async dispatch(req: { lat: number; lon: number; label: string; camera: string; ref: string; confidence: number; manual: boolean }):
     Promise<{ ok: boolean; mission: EngineMission }> {
     return (await this._request("POST", "/api/drone/dispatch", req, 10000)) as { ok: boolean; mission: EngineMission };
@@ -234,6 +336,18 @@ export class FlightEngineClient extends EventEmitter {
     if (this._missionStates.size > 200) {
       const keep = new Set(all.map((m) => m.id));
       for (const id of this._missionStates.keys()) if (!keep.has(id)) this._missionStates.delete(id);
+    }
+  }
+
+  private _emitExplanations(s: EngineDroneStatus): void {
+    const items = s.ai?.explanations ?? [];
+    const last = s.ai?.last_seq ?? 0;
+    if (last < this._aiSeq) this._aiSeq = 0;   // engine restarted: its counter starts again at 1
+    for (const e of items) {
+      if (e.seq > this._aiSeq) {
+        this._aiSeq = e.seq;
+        this.emit("ai_explain", e);
+      }
     }
   }
 

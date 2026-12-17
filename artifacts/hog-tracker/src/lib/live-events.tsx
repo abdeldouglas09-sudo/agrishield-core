@@ -15,6 +15,7 @@ import {
   getListDispatchesQueryKey,
   getListCamerasQueryKey,
   getListCameraDetectionsQueryKey,
+  type AiExplanation,
   type Detection,
   type DetectionStats,
   type Dispatch,
@@ -51,6 +52,8 @@ export interface LiveEventMap {
   dispatch: Dispatch;
   /** A camera's vision state changed server-side (e.g. a test clip finished). */
   camera_updated: CameraUpdatedEvent;
+  /** One line of the tactical AI brain's reasoning, streamed from the flight engine. */
+  ai: AiExplanation;
 }
 
 export type LiveEventType = keyof LiveEventMap;

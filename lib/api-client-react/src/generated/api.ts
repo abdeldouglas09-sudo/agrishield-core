@@ -29,10 +29,14 @@ import type {
   DetectionInput,
   DetectionStats,
   Dispatch,
+  DroneAi,
   DroneCommand,
   DroneCommandInput,
+  DroneHealth,
   DroneLink,
+  DroneModel,
   DroneStatus,
+  GetDroneAiParams,
   HealthStatus,
   ListDetectionsParams,
   ListDispatchesParams,
@@ -587,6 +591,244 @@ export function useGetDroneLink<TData = Awaited<ReturnType<typeof getDroneLink>>
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
   const queryOptions = getGetDroneLinkQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getGetDroneAiUrl = (params?: GetDroneAiParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : value.toString())
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/drone/ai?${stringifiedParams}` : `/api/drone/ai`
+}
+
+/**
+ * @summary Tactical AI brain state (target, threats, predicted escape, push, tactic) and its explanation feed
+ */
+export const getDroneAi = async (params?: GetDroneAiParams, options?: RequestInit): Promise<DroneAi> => {
+
+  return customFetch<DroneAi>(getGetDroneAiUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetDroneAiQueryKey = (params?: GetDroneAiParams,) => {
+    return [
+    `/api/drone/ai`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetDroneAiQueryOptions = <TData = Awaited<ReturnType<typeof getDroneAi>>, TError = ErrorType<unknown>>(params?: GetDroneAiParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDroneAi>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetDroneAiQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getDroneAi>>> = ({ signal }) => getDroneAi(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getDroneAi>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetDroneAiQueryResult = NonNullable<Awaited<ReturnType<typeof getDroneAi>>>
+export type GetDroneAiQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Tactical AI brain state (target, threats, predicted escape, push, tactic) and its explanation feed
+ */
+
+export function useGetDroneAi<TData = Awaited<ReturnType<typeof getDroneAi>>, TError = ErrorType<unknown>>(
+ params?: GetDroneAiParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDroneAi>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetDroneAiQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getGetDroneHealthUrl = () => {
+
+
+
+
+  return `/api/drone/health`
+}
+
+/**
+ * @summary Failsafe and resilience state (link quality, wind and gusts, battery heat, fence look-ahead, camera and thermal feeds)
+ */
+export const getDroneHealth = async ( options?: RequestInit): Promise<DroneHealth> => {
+
+  return customFetch<DroneHealth>(getGetDroneHealthUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetDroneHealthQueryKey = () => {
+    return [
+    `/api/drone/health`
+    ] as const;
+    }
+
+
+export const getGetDroneHealthQueryOptions = <TData = Awaited<ReturnType<typeof getDroneHealth>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDroneHealth>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetDroneHealthQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getDroneHealth>>> = ({ signal }) => getDroneHealth({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getDroneHealth>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetDroneHealthQueryResult = NonNullable<Awaited<ReturnType<typeof getDroneHealth>>>
+export type GetDroneHealthQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Failsafe and resilience state (link quality, wind and gusts, battery heat, fence look-ahead, camera and thermal feeds)
+ */
+
+export function useGetDroneHealth<TData = Awaited<ReturnType<typeof getDroneHealth>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDroneHealth>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetDroneHealthQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getGetDroneModelUrl = () => {
+
+
+
+
+  return `/api/drone/model`
+}
+
+/**
+ * @summary Detector model, dataset, training and benchmark status (accuracy and false-positive rates)
+ */
+export const getDroneModel = async ( options?: RequestInit): Promise<DroneModel> => {
+
+  return customFetch<DroneModel>(getGetDroneModelUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetDroneModelQueryKey = () => {
+    return [
+    `/api/drone/model`
+    ] as const;
+    }
+
+
+export const getGetDroneModelQueryOptions = <TData = Awaited<ReturnType<typeof getDroneModel>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDroneModel>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetDroneModelQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getDroneModel>>> = ({ signal }) => getDroneModel({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getDroneModel>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetDroneModelQueryResult = NonNullable<Awaited<ReturnType<typeof getDroneModel>>>
+export type GetDroneModelQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Detector model, dataset, training and benchmark status (accuracy and false-positive rates)
+ */
+
+export function useGetDroneModel<TData = Awaited<ReturnType<typeof getDroneModel>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDroneModel>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetDroneModelQueryOptions(options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 

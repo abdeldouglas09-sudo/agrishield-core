@@ -297,6 +297,18 @@ class SafetyConfig:
     boundary: list[list[float]] = field(default_factory=list)
     boundary_margin_m: float = 150.0   # hogs are pushed outward, so allow some flight past the fence
     link_loss_s: float = 10.0          # link counted as lost after this many seconds without heartbeat
+    # Edge-case resilience (resilience.py). GUESS values for the F450 on 4S: tune after test flights.
+    link_flap_count: int = 3           # this many dropouts ...
+    link_flap_window_s: float = 60.0   # ... within this window = unstable link: no launch, RTL while it works
+    link_degraded_loss_pct: float = 40.0   # packet loss over the last 20 s that blocks a new launch
+    wind_launch_max_ms: float = 10.0   # refuse to launch above this (mean, or 80 % of the gust)
+    wind_abort_ms: float = 12.0        # airborne: mean wind above this -> RTL
+    gust_abort_ms: float = 15.0        # airborne: gust above this -> RTL
+    battery_hot_c: float = 60.0        # common LiPo datasheet discharge limit; check your pack
+    battery_cold_c: float = 10.0       # below this LiPo capacity drops: keep extra reserve
+    cold_reserve_pct: float = 5.0
+    fence_lookahead_s: float = 3.0     # predict the geofence this far ahead along the course (0 = off)
+    camera_stale_s: float = 5.0        # a camera with no frame for this long is "stale"
 
 
 @dataclass
@@ -469,9 +481,9 @@ def _nested(name: str):
     if name in ("WeatherConfig", "WeatherLimits"):
         from . import weather
         return getattr(weather, name)
-    if name == "AutonomyConfig":
-        from .autonomy.config import AutonomyConfig
-        return AutonomyConfig
+    if name in ("AutonomyConfig", "TexasConfig", "PayloadConfig"):
+        from .autonomy import config as autonomy_config
+        return getattr(autonomy_config, name)
     if name == "ThermalConfig":
         from .thermal import ThermalConfig
         return ThermalConfig

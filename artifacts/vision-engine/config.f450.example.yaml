@@ -80,6 +80,13 @@ safety:
   boundary: []                    # farm outline, [[lat, lon], ...]
   min_alt_m: 10                   # hard floor for every goto / takeoff (flight wrapper)
   max_speed_ms: 12
+  # Edge-case resilience (resilience.py). GUESSES for the F450 on 4S: tune after test flights.
+  wind_launch_max_ms: 9           # no launch above this (mean, or 80 % of the gust)
+  wind_abort_ms: 11               # airborne: RTL above this mean wind
+  gust_abort_ms: 14               # airborne: RTL on a gust above this
+  battery_hot_c: 60               # check your pack's datasheet
+  link_flap_count: 3              # 3 dropouts in 60 s = unstable link: no launch, RTL while it works
+  fence_lookahead_s: 3            # turn for home before the fence, not after
 
 drone:
   type: mavlink
@@ -116,6 +123,19 @@ autonomy:
   patrol_points: []               # [[lat, lon], ...] the route to fly; empty = no patrol
   patrol_alt_m: 30
   protected_zones: []             # crops / feeders to push AWAY from: [[[lat, lon], ...], ...]
+  texas:                          # the tactical brain (autonomy/brain.py)
+    enabled: true
+    # Map the farm so the brain can predict where a pushed herd runs and pick
+    # a push that ends in cover OUTSIDE the farm. Polygons: brush, water, crop,
+    # building. Lines: creek, fence (hog_proof: true for hog panels), road.
+    terrain: []
+    #  - {kind: brush, name: "Mesquite north", points: [[30.2701, -97.7442], [30.2705, -97.7431], [30.2698, -97.7428]]}
+    #  - {kind: creek, name: "Dry Creek", points: [[30.2650, -97.7460], [30.2690, -97.7400]]}
+    #  - {kind: crop, name: "Peanuts", value: 2.0, points: [[...], [...], [...]]}
+    cattle_buffer_m: 40           # never push / fly low inside this distance of livestock
+    human_buffer_m: 60
+    no_response_s: 20             # no reaction for this long: switch deterrence tactic
+  payload: {}                     # none fitted on the F450; e.g. {light_relay: 0, sound_servo: 9}
 
 knowledge:
   enabled: true

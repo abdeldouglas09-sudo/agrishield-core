@@ -1,4 +1,5 @@
-import { useGetDroneStatus, useGetDroneLink, useSendDroneCommand, useListDroneCommands, getListDroneCommandsQueryKey, getGetDroneStatusQueryKey, getGetDroneLinkQueryKey } from "@workspace/api-client-react";
+import { useGetDroneStatus, useGetDroneLink, useSendDroneCommand, useListDroneCommands, getListDroneCommandsQueryKey, getGetDroneStatusQueryKey, getGetDroneLinkQueryKey, useGetDroneAi, getGetDroneAiQueryKey } from "@workspace/api-client-react";
+import { Link } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -20,6 +21,11 @@ export default function Drone() {
   const { data: link } = useGetDroneLink({
     query: { queryKey: getGetDroneLinkQueryKey(), refetchInterval: 1000 }
   });
+
+  const { data: ai } = useGetDroneAi(undefined, {
+    query: { queryKey: getGetDroneAiQueryKey(), refetchInterval: 2000 }
+  });
+  const lastReason = ai?.explanations?.length ? ai.explanations[ai.explanations.length - 1] : null;
 
   const sendCommand = useSendDroneCommand();
   const queryClient = useQueryClient();
@@ -53,6 +59,17 @@ export default function Drone() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
+          <Card className="bg-card/40 border-border">
+            <CardHeader className="p-4 border-b border-border/50 bg-muted/20 flex flex-row items-center justify-between">
+              <CardTitle className="text-sm uppercase tracking-widest">AI Brain</CardTitle>
+              <Link href="/ai" className="font-mono text-xs text-primary hover:underline">Open AI Command →</Link>
+            </CardHeader>
+            <CardContent className="p-4 font-mono text-xs space-y-1">
+              <div className="flex justify-between"><span className="text-muted-foreground">Autonomy</span><span>{ai?.enabled ? "ON" : "OFF"}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Phase</span><span className="text-secondary">{ai?.phase?.toUpperCase() ?? (ai?.active ? "ENGAGED" : "STANDBY")}</span></div>
+              {lastReason && <div className="text-muted-foreground break-words pt-1">[{lastReason.kind}] {lastReason.text}</div>}
+            </CardContent>
+          </Card>
           <FleetPanel />
           <Card className="bg-card/40 border-border">
             <CardHeader className="p-4 border-b border-border/50 bg-muted/20">

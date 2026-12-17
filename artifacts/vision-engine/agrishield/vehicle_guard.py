@@ -141,6 +141,17 @@ class GuardedVehicle(Vehicle):
             return self._refuse("set_speed", "pilot has the drone (RC override)")
         return self._send("set_speed", self.inner.set_speed, min(max(speed_ms, 0.5), self.safety.max_speed_ms))
 
+    def set_relay(self, relay: int, on: bool) -> bool:
+        # Payload stays usable under RC override only to switch it OFF.
+        if self._pilot() and on:
+            return self._refuse("set_relay", "pilot has the drone (RC override)", relay=relay)
+        return self._send("set_relay", self.inner.set_relay, relay, on)
+
+    def set_servo(self, channel: int, pwm: int) -> bool:
+        if self._pilot():
+            return self._refuse("set_servo", "pilot has the drone (RC override)", servo=channel)
+        return self._send("set_servo", self.inner.set_servo, channel, pwm)
+
     def look_at(self, lat: float, lon: float) -> bool:
         if self._pilot():
             return False   # not worth a log line per tick
