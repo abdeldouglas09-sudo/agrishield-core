@@ -914,7 +914,121 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AiExplanation"
+        perception:
+          $ref: "#/components/schemas/AiPerception"
       required: [engineReachable, active, lastSeq, explanations]
+
+    AiPerception:
+      type: object
+      description: What the cameras see right now (any backend) and the latest alerts
+      properties:
+        cameras:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiPerceptionCamera"
+        alerts:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiAlert"
+      required: [cameras, alerts]
+
+    AiPerceptionCamera:
+      type: object
+      properties:
+        name:
+          type: string
+        kind:
+          type: string
+          description: rgb or thermal
+        mount:
+          type: ["string", "null"]
+        backend:
+          type: string
+          description: rtsp, http, usb, csi, gstreamer, onvif, file or tapo_test
+        source:
+          type: ["string", "null"]
+          description: Source with the password hidden
+        connected:
+          type: boolean
+        fps:
+          type: number
+        analysisFps:
+          type: number
+        frameAgeS:
+          type: ["number", "null"]
+        stale:
+          type: boolean
+        frozenS:
+          type: number
+          description: Seconds the live picture has not changed (stuck stream)
+        reconnects:
+          type: integer
+        freezes:
+          type: integer
+        error:
+          type: ["string", "null"]
+        standby:
+          type: boolean
+        scene:
+          type: ["string", "null"]
+        framesAnalysed:
+          type: integer
+        detections:
+          type: array
+          items:
+            type: object
+            properties:
+              label:
+                type: string
+              name:
+                type: string
+              confidence:
+                type: number
+              trackId:
+                type: ["integer", "null"]
+              dispatch:
+                type: boolean
+            required: [label, name, confidence, trackId, dispatch]
+        detectionsTotal:
+          type: integer
+          description: All live detections (the list holds the most confident 8)
+        ignored:
+          type: array
+          items:
+            type: object
+            properties:
+              label:
+                type: string
+              confidence:
+                type: number
+              reason:
+                type: ["string", "null"]
+            required: [label, confidence, reason]
+      required: [name, kind, backend, connected, fps, analysisFps, frameAgeS, stale, frozenS, reconnects, freezes, error, detections, detectionsTotal, ignored]
+
+    AiAlert:
+      type: object
+      properties:
+        id:
+          type: string
+        time:
+          type: number
+        kind:
+          type: string
+        message:
+          type: string
+        camera:
+          type: ["string", "null"]
+        label:
+          type: ["string", "null"]
+        name:
+          type: ["string", "null"]
+        confidence:
+          type: ["number", "null"]
+        snapshot:
+          type: ["string", "null"]
+          description: <day>/<file>.jpg, served at /api/drone/snapshots/<day>/<file>.jpg
+      required: [id, time, kind, message, camera, label, name, confidence, snapshot]
 
     DroneHealth:
       type: object

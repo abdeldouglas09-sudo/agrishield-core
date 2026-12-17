@@ -135,6 +135,19 @@ router.get("/ai", async (req, res) => {
   }
 });
 
+/** Alert snapshot (JPEG) from the engine, for the AI Command alert list. */
+router.get("/snapshots/:day/:name", async (req, res) => {
+  const engine = simController.engine;
+  const img = engine.reachable ? await engine.snapshot(String(req.params.day), String(req.params.name)) : null;
+  if (!img) {
+    res.status(404).json({ error: "snapshot not found" });
+    return;
+  }
+  res.setHeader("content-type", "image/jpeg");
+  res.setHeader("cache-control", "private, max-age=86400");
+  res.end(img);
+});
+
 /** Failsafe + resilience: link quality, wind / gusts, battery heat, fence look-ahead, camera / thermal feeds. */
 router.get("/health", (_req, res) => {
   const engine = simController.engine;

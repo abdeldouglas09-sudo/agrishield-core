@@ -9,13 +9,14 @@ import {
   type AiExplanation,
 } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { BrainCircuit, ShieldAlert, Database, Radio, Target, Wind } from "lucide-react";
+import { BrainCircuit, ShieldAlert, Database, Radio, Target, Wind, Camera, Bell } from "lucide-react";
 import { useLiveEvent, useLiveConnectionState } from "@/lib/live-events";
 
 // AI Command: the tactical brain of the Python flight engine, live.
 // Everything here is read-only; the drone is flown by the engine, and the
 // pilot's RC transmitter always wins. Data: GET /api/drone/ai (+ WebSocket "ai"
-// stream), /api/drone/health, /api/drone/model.
+// stream, incl. `perception`: live camera detections + alerts), /api/drone/health,
+// /api/drone/model. Alert snapshots: /api/drone/snapshots/<day>/<file>.jpg.
 
 type Rec = Record<string, unknown>;
 
@@ -116,6 +117,10 @@ export default function AiCommandPage() {
   const training = rec(model?.training);
   const trainMetrics = rec(training?.metrics);
 
+  const perception = ai?.perception;
+  const cams = perception?.cameras ?? [];
+  const alerts = perception?.alerts ?? [];
+
   const phase = ai?.phase ? PHASE_LABEL[ai.phase] ?? ai.phase.toUpperCase() : ai?.active ? "ENGAGED" : "STANDBY";
 
   return (
@@ -188,6 +193,89 @@ export default function AiCommandPage() {
                   );
                 })}
               </div>
+            </Panel>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <Panel title="Live detections" icon={Camera}>
+              {cams.length === 0 && (
+                <div className="text-muted-foreground">
+                  No cameras in this engine. Run <span className="text-foreground">python -m agrishield</span> for live camera detections.
+                </div>
+              )}
+              {cams.map((c) => {
+                const down = !c.connected || c.stale;
+                const state = !c.connected
+                  ? "OFFLINE"
+                  : c.frozenS >= 3
+                    ? `FROZEN ${c.frozenS.toFixed(0)} s`
+                    : c.stale
+                      ? `STALE ${fmt(c.frameAgeS, 1, " s")}`
+                      : c.standby
+                        ? "STANDBY"
+                        : `${c.fps.toFixed(0)} fps · AI ${c.analysisFps.toFixed(1)}/s`;
+                return (
+                  <div key={c.name} className={`border p-2 space-y-1 ${down ? "border-destructive/50" : "border-border/50"}`}>
+                    <Row k={`${c.name} (${c.kind} · ${c.backend})`} v={state} warn={down || c.frozenS >= 3} />
+                    {c.error && <div className="text-amber-400 break-words">{c.error}</div>}
+                    {(c.reconnects > 0 || c.freezes > 0) && (
+                      <div className="text-muted-foreground">reconnects {c.reconnects} · frozen-stream restarts {c.freezes}</div>
+                    )}
+                    {c.detections.length === 0 ? (
+                      <div className="text-muted-foreground">nothing detected{c.scene ? ` · scene ${c.scene}` : ""}</div>
+                    ) : (
+                      c.detections.map((d, i) => (
+                        <div key={`${d.trackId ?? i}`} className="flex items-center gap-2">
+                          <span className={d.dispatch ? "text-secondary font-bold" : "text-foreground"}>{d.name}</span>
+                          {d.trackId != null && <span className="text-muted-foreground">#{d.trackId}</span>}
+                          <div className="flex-1 h-1 bg-muted">
+                            <div className={`h-1 ${d.confidence >= 0.5 ? "bg-primary" : "bg-amber-400"}`} style={{ width: `${Math.round(d.confidence * 100)}%` }} />
+                          </div>
+                          <span className="shrink-0">{(d.confidence * 100).toFixed(0)}%</span>
+                        </div>
+                      ))
+                    )}
+                    {c.detectionsTotal > c.detections.length && (
+                      <div className="text-muted-foreground">+ {c.detectionsTotal - c.detections.length} less confident</div>
+                    )}
+                    {c.ignored.length > 0 && (
+                      <div className="text-muted-foreground">
+                        ignored: {c.ignored.map((d) => `${d.label} ${(d.confidence * 100).toFixed(0)}% (${d.reason ?? "—"})`).join(" · ")}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </Panel>
+
+            <Panel title="Alerts" icon={Bell}>
+              {alerts.length === 0 ? (
+                <div className="text-muted-foreground">No alerts yet.</div>
+              ) : (
+                <div className="max-h-[360px] overflow-auto space-y-2">
+                  {alerts.map((a) => (
+                    <div key={a.id} className="flex gap-2 items-start border-b border-border/40 pb-2">
+                      {a.snapshot ? (
+                        <a href={`/api/drone/snapshots/${a.snapshot}`} target="_blank" rel="noreferrer" className="shrink-0">
+                          <img src={`/api/drone/snapshots/${a.snapshot}`} alt={a.kind} className="w-20 h-14 object-cover border border-border" loading="lazy" />
+                        </a>
+                      ) : (
+                        <div className="w-20 h-14 shrink-0 border border-border/40" />
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex justify-between gap-2">
+                          <span className="uppercase text-[10px] px-1 border border-border">{a.kind}</span>
+                          <span className="text-muted-foreground">{new Date(a.time * 1000).toLocaleTimeString()}</span>
+                        </div>
+                        <div className="break-words whitespace-pre-line" dir="auto">{a.message}</div>
+                        <div className="text-muted-foreground">
+                          {[a.camera, a.name ?? a.label, a.confidence != null ? `${(a.confidence * 100).toFixed(0)}%` : null].filter(Boolean).join(" · ")}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </Panel>
           </div>
 

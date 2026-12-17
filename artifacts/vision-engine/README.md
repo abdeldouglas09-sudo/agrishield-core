@@ -3,7 +3,7 @@
 نظام كامل لحماية المزرعة:
 
 ```
-كاميرا (Tapo أو أي كاميرا RTSP)
+أي كاميرا: RTSP / ONVIF / USB / CSI / GStreamer / ملف فيديو (Tapo للاختبار فقط)
    │  فيديو مباشر
    ▼
 تحليل بالذكاء الاصطناعي (YOLOE) ── يعرف: خنزير بري، شخص، سيارة، دراجة، كلب، ...
@@ -20,13 +20,15 @@
 | الشيء | التفاصيل |
 |---|---|
 | جهاز يشغّل البرنامج | كمبيوتر (Windows / Linux / Mac) أو Raspberry Pi 5، على نفس شبكة الكاميرا |
-| كاميرا | TP-Link Tapo (C500 / C510W / C520WS / C200 ...) أو أي كاميرا تدعم RTSP |
+| كاميرا | أي كاميرا مفتوحة المعايير: RTSP أو ONVIF أو USB/UVC أو CSI (Raspberry Pi / Jetson) أو GStreamer. تُختار من `.env` (`CAMERA_BACKEND` / `CAMERA_SOURCE`)، التفاصيل في [docs/CAMERAS_AND_LOGS.md](docs/CAMERAS_AND_LOGS.md). كاميرا Tapo للاختبار فقط (`CAMERA_BACKEND=tapo_test`) |
 | درون | درون يعمل بـ **ArduPilot (ArduCopter)** مع GPS، متصل بالجهاز عبر راديو تيليمتري (USB) أو عبر Mission Planner / MAVProxy |
 
 > ⚠️ درونات **DJI** لا تدعم MAVLink، فلا تعمل مع هذا النظام مباشرة.
 > بدون درون يمكنك تشغيل النظام بوضع `sim` (درون محاكاة) أو `off` (تنبيهات فقط).
 
-## 1) تجهيز كاميرا Tapo
+## 1) تجهيز الكاميرا
+
+أي كاميرا: ضع نوعها ومصدرها في `.env` (`CAMERA_BACKEND=rtsp` و`CAMERA_SOURCE=rtsp://...`، أو `onvif` أو `usb` أو `csi`). للاختبار بكاميرا Tapo:
 
 1. افتح تطبيق Tapo ← الكاميرا ← الإعدادات ⚙️ ← **الإعدادات المتقدمة** ← **حساب الكاميرا (Camera Account)**.
 2. أنشئ اسم مستخدم وكلمة مرور. هذا الحساب (وليس حساب TP-Link) هو الذي يوضع في الإعدادات.
@@ -47,11 +49,9 @@ cd artifacts/vision-engine
 
 ```yaml
 cameras:
-  - name: "Tapo Gate"
-    tapo:
-      ip: 192.168.1.50          # عنوان الكاميرا
-      username: "camuser"       # حساب الكاميرا من الخطوة 1
-      password: "كلمة السر"
+  - name: "Gate camera"
+    backend: "${CAMERA_BACKEND:-tapo_test}"   # rtsp | onvif | usb | csi | gstreamer | file | tapo_test
+    source: "${CAMERA_SOURCE}"                # tapo_test: يأخذ TAPO_IP / TAPO_USER / TAPO_PASSWORD من .env
     lat: 31.950000              # موقع الكاميرا (اضغط مطولاً على المكان في Google Maps)
     lon: 35.930000
     heading_deg: 90             # الاتجاه الذي تنظر إليه الكاميرا: 0 شمال، 90 شرق، 180 جنوب، 270 غرب
@@ -240,7 +240,8 @@ python -m agrishield.dataset evaluate data/dataset --model runs/detect/train/wei
 
 | الملف | الوظيفة |
 |---|---|
-| `agrishield/camera.py` | قراءة الفيديو (RTSP/HTTP/ملف) مع إعادة الاتصال التلقائي |
+| `agrishield/camera.py` | قراءة الفيديو مع إعادة الاتصال التلقائي وكشف الصورة المتجمدة |
+| `agrishield/camera_sources.py` | فتح أي كاميرا حسب `backend` (RTSP, ONVIF, USB, CSI, GStreamer, ملف, tapo_test) |
 | `agrishield/detector.py` | الذكاء الاصطناعي + تتبّع الأجسام |
 | `agrishield/threat.py` | تأكيد الرصد، هل يقترب، متى يُرسل الدرون، ومتى يُطلب التحقق |
 | `agrishield/conditions.py` | تصنيف الصورة (ليل/ضباب/غروب) وتحسينها |

@@ -86,6 +86,36 @@ export interface EngineAi {
   terrain_features?: number;
   last_seq: number;
   explanations: EngineExplanation[];
+  /** Live camera detections + latest alerts (engine AgriShield.perception()). */
+  perception?: EnginePerception | null;
+}
+
+export interface EnginePerceptionCamera {
+  name: string;
+  kind: string;
+  mount?: string;
+  backend: string;
+  source?: string;
+  connected: boolean;
+  fps: number;
+  analysis_fps: number;
+  frame_age_s: number | null;
+  stale: boolean;
+  frozen_s?: number;
+  reconnects: number;
+  freezes?: number;
+  error: string | null;
+  standby?: boolean;
+  scene?: string | null;
+  frames_analysed?: number;
+  detections: { label: string; name: string; confidence: number; track_id: number | null; dispatch: boolean }[];
+  detections_total?: number;
+  ignored: { label: string; confidence: number; reason: string | null }[];
+}
+
+export interface EnginePerception {
+  cameras: EnginePerceptionCamera[];
+  alerts: Record<string, unknown>[];
 }
 
 export interface EngineHealth {
@@ -169,6 +199,52 @@ export function toDashboardAi(a: EngineAi | null | undefined, reachable: boolean
     payload: a?.payload ?? {},
     terrainFeatures: a?.terrain_features ?? 0,
     explanations: (a?.explanations ?? []).map((e) => ({ ...e, data: e.data ?? {} })),
+    perception: toDashboardPerception(a?.perception),
+  };
+}
+
+/** Engine perception -> dashboard (camelCase). Snapshots go through /api/drone/snapshots. */
+export function toDashboardPerception(p: EnginePerception | null | undefined) {
+  return {
+    cameras: (p?.cameras ?? []).map((c) => ({
+      name: c.name,
+      kind: c.kind,
+      mount: c.mount ?? null,
+      backend: c.backend,
+      source: c.source ?? null,
+      connected: Boolean(c.connected),
+      fps: c.fps ?? 0,
+      analysisFps: c.analysis_fps ?? 0,
+      frameAgeS: c.frame_age_s ?? null,
+      stale: Boolean(c.stale),
+      frozenS: c.frozen_s ?? 0,
+      reconnects: c.reconnects ?? 0,
+      freezes: c.freezes ?? 0,
+      error: c.error ?? null,
+      standby: Boolean(c.standby),
+      scene: c.scene ?? null,
+      framesAnalysed: c.frames_analysed ?? 0,
+      detections: (c.detections ?? []).map((d) => ({
+        label: d.label,
+        name: d.name ?? d.label,
+        confidence: d.confidence,
+        trackId: d.track_id ?? null,
+        dispatch: Boolean(d.dispatch),
+      })),
+      detectionsTotal: c.detections_total ?? (c.detections ?? []).length,
+      ignored: (c.ignored ?? []).map((d) => ({ label: d.label, confidence: d.confidence, reason: d.reason ?? null })),
+    })),
+    alerts: (p?.alerts ?? []).map((a) => ({
+      id: String(a.id ?? ""),
+      time: typeof a.time === "number" ? a.time : 0,
+      kind: String(a.kind ?? ""),
+      message: String(a.message ?? ""),
+      camera: typeof a.camera === "string" ? a.camera : null,
+      label: typeof a.label === "string" ? a.label : null,
+      name: typeof a.name === "string" ? a.name : null,
+      confidence: typeof a.confidence === "number" ? a.confidence : null,
+      snapshot: typeof a.snapshot === "string" ? a.snapshot : null,
+    })),
   };
 }
 
@@ -316,6 +392,28 @@ export class FlightEngineClient extends EventEmitter {
   /** Detector / dataset / training / benchmark status (GET /api/drone/model). */
   async model(): Promise<EngineModelStatus> {
     return (await this._request("GET", "/api/drone/model", undefined, 5000)) as EngineModelStatus;
+  }
+
+  /** Alert snapshot JPEG from the engine (GET /api/drone/snapshots/{day}/{name}); null if missing. */
+  async snapshot(day: string, name: string): Promise<Buffer | null> {
+    if (!/^\d{8}$/.test(day) || !/^[\w.-]+\.jpg$/.test(name)) return null;
+    const headers: Record<string, string> = { accept: "image/jpeg" };
+    const token = visionEngineToken();
+    if (token) headers[VISION_TOKEN_HEADER] = token;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await fetch(`${this.baseUrl}/api/drone/snapshots/${day}/${encodeURIComponent(name)}`, {
+        headers,
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      return Buffer.from(await resp.arrayBuffer());
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async dispatch(req: { lat: number; lon: number; label: string; camera: string; ref: string; confidence: number; manual: boolean }):

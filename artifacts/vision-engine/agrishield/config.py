@@ -17,6 +17,8 @@ from urllib.parse import quote
 
 import yaml
 
+from . import camera_sources
+
 
 class ConfigError(ValueError):
     pass
@@ -47,9 +49,28 @@ class TapoConfig:
 @dataclass
 class CameraConfig:
     name: str
-    # rtsp://..., http(s)://... (MJPEG or snapshot), a video file path, or a
-    # webcam index such as "0". Leave empty when using `tapo`.
+    # How the camera is opened (camera_sources.py), brand-agnostic:
+    #   auto (guess from source) | rtsp | http | usb | csi | gstreamer | file |
+    #   onvif | tapo_test (bench test only). Usually "${CAMERA_BACKEND}" from .env.
+    backend: str = "auto"
+    # Depends on the backend: rtsp://... URL, http(s)://... MJPEG, a USB index
+    # ("0", "/dev/video2"), a CSI camera ("" = first libcamera camera,
+    # "nvargus:0" on Jetson), a GStreamer pipeline, a video / image path, or the
+    # ONVIF camera's host:port. tapo_test: the camera IP (or empty: TAPO_IP).
     source: str = ""
+    # Put into rtsp / http / onvif URLs that carry no user:password of their own.
+    username: str = ""
+    password: str = ""
+    # rtsp / tapo_test: stream path for tapo_test (stream1 full, stream2 640x360).
+    stream: str = ""
+    # onvif: which media profile (0 = main stream, 1 = sub stream on most cameras).
+    onvif_profile: int = 0
+    # usb / csi: requested frame rate (0 = device default).
+    fps: float = 0.0
+    # Live sources: reconnect when the picture is bit-for-bit identical this
+    # long (stuck encoder / decoder). 0 = off.
+    freeze_timeout_s: float = 20.0
+    # Old shortcut, same as backend: tapo_test with these values.
     tapo: TapoConfig | None = None
     enabled: bool = True
 
@@ -107,7 +128,24 @@ class CameraConfig:
         return (self.mount == "fixed" and self.lat is not None and self.heading_deg is not None
                 and self.fixed_orientation)
 
+    def capture(self, simulation: bool = False) -> dict:
+        """Keyword arguments for CameraReader: backend, source and credentials.
+
+        In simulation the camera reads `sim_source` (a test video, image or
+        webcam index) unless sim_source is "live": then the real camera is used
+        with the simulated drone (bench test of a real stream)."""
+        if simulation and self.sim_source.strip().lower() != "live":
+            return {"backend": "auto", "source": self.resolved_source(True)}
+        if self.tapo is not None:
+            return {"backend": "tapo_test", "source": f"{self.tapo.ip}:{self.tapo.port}",
+                    "username": self.tapo.username, "password": self.tapo.password, "stream": self.tapo.stream}
+        return {"backend": self.backend or "auto", "source": self.source, "username": self.username,
+                "password": self.password, "stream": self.stream, "onvif_profile": self.onvif_profile,
+                "fps": self.fps}
+
     def resolved_source(self, simulation: bool = False) -> str:
+        if simulation and self.sim_source.strip().lower() == "live":
+            simulation = False
         if simulation:
             if not self.sim_source:
                 raise ConfigError(f"camera '{self.name}': simulation mode needs `sim_source` (a test video, "
@@ -115,8 +153,15 @@ class CameraConfig:
             return self.sim_source
         if self.tapo is not None:
             return self.tapo.rtsp_url()
+        if (self.backend or "auto").lower() == "tapo_test":
+            try:
+                return camera_sources.tapo_test_url(self.source, self.username, self.password, self.stream)
+            except camera_sources.CameraSourceError:
+                return self.source
+        if (self.backend or "auto").lower() == "csi":
+            return self.source
         if not self.source:
-            raise ConfigError(f"camera '{self.name}': set either `source` or `tapo`")
+            raise ConfigError(f"camera '{self.name}': set `source` (or `backend: tapo_test` / `backend: csi`)")
         return self.source
 
 
@@ -519,19 +564,48 @@ def _convert(hint: Any, value: Any, path: str) -> Any:
     return value
 
 
-_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _expand_str(s: str, i: int = 0, in_default: bool = False) -> tuple[str, int]:
+    """Expand ${VAR} and ${VAR:-default} (the default may itself hold ${...}).
+    Returns (text, index where scanning stopped). Values are inserted as-is and
+    never scanned again, so a password containing "${" or "}" stays intact."""
+    out: list[str] = []
+    n = len(s)
+    while i < n:
+        if in_default and s[i] == "}":
+            return "".join(out), i
+        if s.startswith("${", i):
+            m = _ENV_NAME.match(s, i + 2)
+            if m:
+                j = m.end()
+                if j < n and s[j] == "}":
+                    out.append(os.environ.get(m.group(0), ""))
+                    i = j + 1
+                    continue
+                if s.startswith(":-", j):
+                    default, k = _expand_str(s, j + 2, True)
+                    if k < n and s[k] == "}":
+                        out.append(os.environ.get(m.group(0), "") or default)
+                        i = k + 1
+                        continue
+        out.append(s[i])
+        i += 1
+    return "".join(out), i
 
 
 def _expand_env(obj: Any) -> Any:
-    """Allow ${VAR} in string values so passwords can stay out of the file.
+    """Allow ${VAR} and ${VAR:-default} in string values so passwords and
+    per-machine choices (CAMERA_BACKEND, CAMERA_SOURCE) stay out of the file.
 
-    Only the ${VAR} form is expanded; an unset variable becomes "" (an empty
+    An unset (or empty) variable takes its default, or becomes "" (an empty
     camera source or password is then reported by validate()). os.path.expandvars
     would also rewrite $word and, on Windows, %word%, which corrupts passwords
     that contain $ or %.
     """
     if isinstance(obj, str):
-        return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), obj)
+        return _expand_str(obj)[0]
     if isinstance(obj, list):
         return [_expand_env(v) for v in obj]
     if isinstance(obj, dict):
@@ -591,7 +665,7 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         if cam.name in names:
             raise ConfigError(f"camera names must be unique: '{cam.name}'")
         names.add(cam.name)
-        if cam.tapo is not None and not cfg.simulation:
+        if cam.tapo is not None and (not cfg.simulation or cam.sim_source.strip().lower() == "live"):
             for key in ("ip", "username", "password"):
                 val = str(getattr(cam.tapo, key, "") or "").strip()
                 if not val or "${" in val:
@@ -599,14 +673,36 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
                         f"camera '{cam.name}': tapo.{key} is empty. Fill it in config.yaml, or in the "
                         f".env file next to it (TAPO_IP / TAPO_USER / TAPO_PASSWORD)")
         src = cam.resolved_source(cfg.simulation)
+        live_in_sim = cfg.simulation and cam.sim_source.strip().lower() == "live"
+        sim_file = cfg.simulation and not live_in_sim
+        cap = cam.capture(cfg.simulation)
+        try:
+            backend = camera_sources.normalise_backend(cap["backend"], cap["source"])
+        except camera_sources.CameraSourceError as exc:
+            raise ConfigError(f"camera '{cam.name}': {exc}") from None
         # Resolve relative video paths against the config file's folder.
-        if base_dir is not None and (cfg.simulation or cam.tapo is None) and "://" not in src and not src.isdigit():
+        if base_dir is not None and backend == "file" and src:
             candidate = (base_dir / src).resolve()
             if candidate.exists():
-                if cfg.simulation:
+                if sim_file:
                     cam.sim_source = str(candidate)
                 else:
                     cam.source = str(candidate)
+        if not sim_file and cam.tapo is None and cam.enabled:
+            if backend == "onvif":
+                if not cap["source"].strip():
+                    raise ConfigError(f"camera '{cam.name}': backend onvif needs source: the camera's "
+                                      f"host:port (e.g. 192.168.1.50:2020), or CAMERA_SOURCE in .env")
+            else:
+                # Catches a wrong backend / source pair now, not at the first frame.
+                # (onvif is skipped: resolving it talks to the camera.)
+                try:
+                    camera_sources.resolve(cap["backend"], cap["source"], username=cap.get("username", ""),
+                                           password=cap.get("password", ""), stream=cap.get("stream", ""))
+                except camera_sources.CameraSourceError as exc:
+                    raise ConfigError(f"camera '{cam.name}': {exc}") from None
+        if cam.freeze_timeout_s < 0:
+            raise ConfigError(f"camera '{cam.name}': freeze_timeout_s must be >= 0 (0 = off)")
         if (cam.lat is None) != (cam.lon is None):
             raise ConfigError(f"camera '{cam.name}': set both lat and lon, or neither")
         _check_range(cam.name, "heading_deg", cam.heading_deg, 0, 360)

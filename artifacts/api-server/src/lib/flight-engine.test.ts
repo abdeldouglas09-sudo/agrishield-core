@@ -183,3 +183,48 @@ test("dashboard mappers have safe defaults when the engine is down", () => {
   assert.deepEqual(toDashboardHealth(null, false).events, []);
   assert.deepEqual(toDashboardModel(null, false).missing, ["dataset", "training", "bench"]);
 });
+
+test("camera perception maps to the dashboard shape (any backend)", () => {
+  const ai = toDashboardAi(
+    {
+      enabled: true,
+      active: false,
+      phase: null,
+      brain: null,
+      last_seq: 0,
+      explanations: [],
+      perception: {
+        cameras: [
+          {
+            name: "Bench camera",
+            kind: "rgb",
+            backend: "rtsp",
+            source: "rtsp://u:***@10.0.0.5/s",
+            connected: true,
+            fps: 25,
+            analysis_fps: 2.9,
+            frame_age_s: 0.1,
+            stale: false,
+            frozen_s: 0,
+            reconnects: 2,
+            freezes: 1,
+            error: null,
+            detections: [{ label: "wild boar", name: "خنزير بري", confidence: 0.71, track_id: 7, dispatch: true }],
+            detections_total: 3,
+            ignored: [{ label: "cow", confidence: 0.6, reason: "excluded class" }],
+          },
+        ],
+        alerts: [{ id: "a1", time: 1797490619, kind: "sighting", message: "رصد", camera: "Bench camera", label: "wild boar", confidence: 0.71, snapshot: "20261217/065659_sighting.jpg" }],
+      },
+    },
+    true,
+  );
+  const cam = ai.perception.cameras[0]!;
+  assert.equal(cam.backend, "rtsp");
+  assert.equal(cam.analysisFps, 2.9);
+  assert.equal(cam.detectionsTotal, 3);
+  assert.deepEqual(cam.detections[0], { label: "wild boar", name: "خنزير بري", confidence: 0.71, trackId: 7, dispatch: true });
+  assert.equal(ai.perception.alerts[0]!.snapshot, "20261217/065659_sighting.jpg");
+  assert.equal(ai.perception.alerts[0]!.name, null);
+  assert.deepEqual(toDashboardAi(null, false).perception, { cameras: [], alerts: [] });
+});
