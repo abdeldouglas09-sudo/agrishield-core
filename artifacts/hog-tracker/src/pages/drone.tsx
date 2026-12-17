@@ -8,6 +8,7 @@ import { format } from "date-fns";
 import { RadioTower, Crosshair, Home, ArrowDownCircle, OctagonX, PowerOff } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { FleetPanel } from "@/components/fleet-panel";
+import { EmergencyStop } from "@/components/emergency-stop";
 
 export default function Drone() {
   const { data: drone, isLoading: droneLoading } = useGetDroneStatus({
@@ -234,6 +235,7 @@ export default function Drone() {
           </Card>
         </div>
       </div>
+      <EmergencyStop />
     </div>
   );
 }

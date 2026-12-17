@@ -303,7 +303,10 @@ drone its own port, or put mavlink-router in front and set `target_sysid`.
 `force_disarm`, `set_mode`) and `POST /api/drone/dispatch`. The api-server polls it
 at 2 Hz (`VISION_ENGINE_URL`, default `http://127.0.0.1:8090`) and authenticates
 with an HMAC of `SESSION_SECRET`: set the same `SESSION_SECRET` for both processes.
-With neither `SESSION_SECRET` nor `web.password` set, the API is open.
+Every command also needs a signed operator envelope, and production (the default
+`AGRISHIELD_ENV`) refuses to start without `SESSION_SECRET`; see
+[`SECURITY_OPERATORS.md`](../../SECURITY_OPERATORS.md). Only `AGRISHIELD_ENV=development`
+with no secret and no `web.password` leaves the API open, on 127.0.0.1 only.
 
 Tests without hardware: `python -m pytest tests -q` (includes a fake MAVLink
 autopilot over real UDP).

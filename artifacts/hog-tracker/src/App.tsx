@@ -15,6 +15,7 @@ import CamerasPage from "@/pages/cameras";
 import VisionPage from "@/pages/vision";
 import AiCommandPage from "@/pages/ai";
 import { LiveEventsProvider } from "@/lib/live-events";
+import { AuthGate } from "@/lib/auth";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -48,6 +49,7 @@ function Router() {
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
+      <AuthGate>
       <LiveEventsProvider>
         <TooltipProvider>
           <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
@@ -56,6 +58,7 @@ function App() {
           <Toaster />
         </TooltipProvider>
       </LiveEventsProvider>
+      </AuthGate>
     </QueryClientProvider>
   );
 }
