@@ -4,6 +4,8 @@ import { logger } from "./lib/logger";
 import { simController } from "./lib/sim-controller";
 import { initDispatchService } from "./lib/dispatch-service";
 import { ensureVisionTestCamera } from "./lib/vision-seed";
+import { securityProblems } from "./lib/auth";
+import { isProduction } from "./lib/runtime-env";
 
 const rawPort = process.env["PORT"];
 
@@ -15,6 +17,19 @@ const port = Number(rawPort);
 
 if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
+}
+
+// Safety review item 1: production fails closed before anything starts.
+const problems = securityProblems();
+if (problems.length) {
+  for (const p of problems) logger.error(p);
+  if (isProduction()) {
+    logger.error("Refusing to start (AGRISHIELD_ENV=production). See UPGRADE_NOTES.md, section Operator login.");
+    process.exit(2);
+  }
+}
+if (!isProduction()) {
+  logger.warn("AGRISHIELD_ENV=development: without operator accounts every request is the built-in 'dev' admin");
 }
 
 // Create an HTTP server manually so we can attach the WebSocket server to it

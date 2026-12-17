@@ -23,18 +23,23 @@ const { default: app } = await import("../app");
 const { TelemetryBroadcaster } = await import("../lib/telemetry-broadcaster");
 
 let server: http.Server;
+let broadcaster: InstanceType<typeof TelemetryBroadcaster>;
 let base = "";
 
 before(async () => {
   server = http.createServer(app);
-  new TelemetryBroadcaster().attach(server);
+  broadcaster = new TelemetryBroadcaster();
+  broadcaster.attach(server);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 
-after(() => {
+after(async () => {
+  broadcaster.stop();
   server.closeAllConnections?.();
   server.close();
+  const { pool } = await import("@workspace/db");
+  await pool.end();
 });
 
 const CSRF = { "x-requested-with": "agrishield" };

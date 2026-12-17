@@ -14,6 +14,9 @@ import {
   type EngineExplanation,
 } from "./flight-engine";
 import { VISION_TOKEN_HEADER, visionEngineToken } from "./vision-engine";
+import { ENVELOPE_HEADER, SIGNATURE_HEADER, type CommandActor } from "./command-envelope";
+
+const OPERATOR: CommandActor = { operator: "test-operator", role: "operator", emergency: false };
 
 process.env["SESSION_SECRET"] = "test-secret";
 
@@ -45,6 +48,10 @@ async function fakeEngine(state: { status: EngineDroneStatus; commands: unknown[
         res.end(JSON.stringify(state.status));
       } else if (req.method === "POST" && req.url === "/api/drone/command") {
         const b = JSON.parse(body);
+        // Safety review item 1: every command carries a signed operator envelope.
+        assert.ok(req.headers[ENVELOPE_HEADER] && req.headers[SIGNATURE_HEADER], "unsigned command");
+        const env = JSON.parse(Buffer.from(String(req.headers[ENVELOPE_HEADER]), "base64url").toString("utf8"));
+        assert.equal(env.op, "test-operator");
         state.commands.push(b);
         if (b.command === "disarm") {
           res.statusCode = 409;
@@ -104,9 +111,9 @@ test("polls, forwards commands with the shared token, and reports mission change
     assert.equal(telemetry.length, 1);
     assert.equal(state.tokens[0], visionEngineToken());
 
-    await client.command("rtl", { reason: "test" });
+    await client.command("rtl", OPERATOR, { reason: "test" });
     assert.deepEqual(state.commands[0], { command: "rtl", reason: "test" });
-    await assert.rejects(client.command("disarm"), (e: unknown) => e instanceof FlightEngineError && e.status === 409);
+    await assert.rejects(client.command("disarm", OPERATOR), (e: unknown) => e instanceof FlightEngineError && e.status === 409);
 
     const r = await client.dispatch({ lat: 1, lon: 2, label: "boar", camera: "c", ref: "ts-dispatch:9", confidence: 0.9, manual: false });
     assert.equal(r.mission.id, 4);
@@ -132,7 +139,7 @@ test("marks the engine unreachable after repeated failures", async () => {
   assert.equal(client.reachable, false);
   assert.equal(flips, 0, "it was never reachable, so no edge");
   assert.match(client.lastError ?? "", /not reachable/);
-  await assert.rejects(client.command("rtl"), (e: unknown) => e instanceof FlightEngineError && e.status === 503);
+  await assert.rejects(client.command("rtl", OPERATOR), (e: unknown) => e instanceof FlightEngineError && e.status === 503);
 });
 
 function explanation(seq: number, kind = "tactic"): EngineExplanation {

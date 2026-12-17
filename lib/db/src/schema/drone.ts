@@ -22,6 +22,14 @@ export const droneCommandsTable = pgTable("drone_commands", {
   parameters: text("parameters"),
   status: text("status").notNull().default("pending"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
+  // Audit trail (safety review item 1): who sent it, for which site, and the
+  // single-use id the flight engine logs for the same command.
+  operator: text("operator"),
+  role: text("role"),
+  siteId: text("site_id"),
+  commandId: text("command_id"),
+  expiresAt: timestamp("expires_at"),
+  outcome: text("outcome"),
 });
 
 export const insertDroneCommandSchema = createInsertSchema(droneCommandsTable).omit({ id: true, createdAt: true });

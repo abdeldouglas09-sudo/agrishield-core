@@ -25,7 +25,12 @@ app.use(
     },
   }),
 );
-app.use(cors());
+// Safety review item 1: no cross-origin access unless an origin is listed in
+// AGRISHIELD_DASHBOARD_ORIGINS (comma separated). The dashboard itself is
+// served from the same origin (Vite proxy / reverse proxy) and needs none.
+const allowedOrigins = (process.env["AGRISHIELD_DASHBOARD_ORIGINS"] ?? "")
+  .split(",").map((s) => s.trim()).filter(Boolean);
+app.use(cors({ origin: allowedOrigins.length ? allowedOrigins : false, credentials: true }));
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
