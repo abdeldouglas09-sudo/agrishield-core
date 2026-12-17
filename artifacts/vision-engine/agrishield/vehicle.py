@@ -38,6 +38,12 @@ class Telemetry:
     # ArduPilot's own pre-arm verdict (SYS_STATUS MAV_SYS_STATUS_PREARM_CHECK);
     # None when the autopilot does not report it (simulator, old firmware).
     ready_to_arm: bool | None = None
+    # Seconds since each safety-critical stream last updated (safety review
+    # item 3). None = this vehicle does not report it. A frozen battery or
+    # position value must never look live just because heartbeats continue.
+    position_age_s: float | None = None
+    battery_age_s: float | None = None
+    gps_age_s: float | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)

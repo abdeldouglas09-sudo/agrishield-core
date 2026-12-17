@@ -186,6 +186,20 @@ def check(
 ) -> Decision | None:
     """What the drone must do right now for safety, or None. Only meaningful while armed and airborne.
     With a Resilience, also: battery heat, wind / gusts, unstable link, predicted geofence breach."""
+    # Safety review item 3: invalid or frozen battery / position / GPS data is a
+    # reason to come home, even while heartbeats keep arriving.
+    from .telemetry_validity import problems as _telemetry_problems, summary as _summary
+
+    found = _telemetry_problems(t, safety)
+    if found:
+        # A broken battery reading must not hide a geofence breach: when the
+        # position itself is trustworthy, report the breach first (same action).
+        position_ok = not any(r.startswith(("position", "altitude", "gps")) for _, r in found)
+        breach = flight_violation(t, home, safety) if position_ok else None
+        if breach:
+            return Decision("rtl", "geofence", f"تجاوز السياج الجغرافي: {breach}، عودة إلى نقطة الإقلاع")
+        kind = "telemetry_stale" if all(k == "stale" for k, _ in found) else "telemetry_invalid"
+        return Decision("rtl", kind, f"بيانات القياس غير صالحة ({_summary(found)})، عودة إلى نقطة الإقلاع")
     if t.battery_pct is not None:
         if t.battery_pct <= safety.land_battery_pct:
             return Decision("land", "critical_battery", f"البطارية حرجة ({t.battery_pct:.0f}%)، هبوط فوري في المكان")

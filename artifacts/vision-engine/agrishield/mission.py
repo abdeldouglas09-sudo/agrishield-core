@@ -31,7 +31,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
-from . import failsafe
+from . import failsafe, failsafe_params, runtime_env, telemetry_validity
 from .autonomy.config import AutonomyConfig
 from .autonomy.behavior_texas import Sighting
 from .autonomy.brain import ExplainLog
@@ -133,6 +133,9 @@ class MissionRunner:
         # Shared with the failsafe monitor (resilience.py): link quality, wind,
         # battery temperature, fence look-ahead. None = classic rules only.
         self.resilience = resilience
+        # Onboard ArduPilot failsafe parameters (failsafe_params.py), re-read every 10 min.
+        self._params_checked_at: float | None = None
+        self._params_problems: list[str] = []
 
     # ── Public ────────────────────────────────────────────────────────────────
 
@@ -274,10 +277,30 @@ class MissionRunner:
             return t.lat, t.lon
         return None, None
 
+    def _onboard_failsafe_problems(self) -> list[str]:
+        """Production only, real autopilots only (a simulator has its failsafes built in)."""
+        if not runtime_env.is_production():
+            return []
+        reader = getattr(self.v, "read_params", None)
+        if reader is None:
+            return []
+        now = time.monotonic()
+        if self._params_checked_at is not None and now - self._params_checked_at < 600 and not self._params_problems:
+            return []
+        values = reader(list(failsafe_params.REQUIRED), timeout_s=5.0)
+        self._params_problems = failsafe_params.problems(values)
+        self._params_checked_at = now
+        if self._params_problems:
+            log_event("decision", "onboard_failsafe_problems", problems=self._params_problems)
+        return self._params_problems
+
     def _preflight(self, target: MissionTarget) -> tuple[bool, str]:
         t = self.v.telemetry()
         if not t.connected:
             return False, "لا يوجد اتصال مع الدرون"
+        bad = telemetry_validity.problems(t, self.safety)
+        if bad:
+            return False, "بيانات القياس غير صالحة: " + telemetry_validity.summary(bad)
         if t.lat is None or t.gps_fix < 3:
             return False, "الدرون بدون إشارة GPS كاملة (3D fix)"
         if t.gps_sats and t.gps_sats < self.safety.min_gps_sats:
@@ -298,6 +321,9 @@ class MissionRunner:
             if t.battery_pct - need < self.safety.rtl_battery_pct:
                 return False, (f"البطارية {t.battery_pct:.0f}% لا تكفي: الرحلة تحتاج نحو {need:.0f}% "
                                f"مع بقاء {self.safety.rtl_battery_pct:.0f}% للعودة")
+        onboard = self._onboard_failsafe_problems()
+        if onboard:
+            return False, "إعدادات الحماية في الطيار الآلي غير صحيحة: " + "; ".join(onboard)
         airborne = t.armed and t.rel_alt_m > 2.0
         if airborne and t.mode in PILOT_MODES:
             return False, f"الطيار يتحكم بالدرون يدوياً ({t.mode})"
