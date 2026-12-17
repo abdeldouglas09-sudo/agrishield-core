@@ -20,6 +20,10 @@ Python 3.13. The Windows / WSL steps themselves were not run on your laptop: tel
  hog-tracker dashboard :23028  →  http://localhost:23028/ai  (AI Command)
 ```
 
+Everything here is **one drone, standalone** (v1 / Phase 1). The multi-drone fleet is off by default
+(`fleet: enabled: false, fleet_size: 1` in the example configs) and the dashboard hides the fleet panel when it
+is off.
+
 ## Why WSL
 
 ArduPilot SITL does not run natively on Windows, and the api-server's `dev` script uses `export`, which

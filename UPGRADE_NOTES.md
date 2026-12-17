@@ -7,10 +7,12 @@ TypeScript only shows state and forwards operator commands.** Single F450 first;
 > **Corrections (2026-12-17, after the first live SITL run).** For a live simulated mission follow
 > [`LIVE_SIM_GUIDE.md`](LIVE_SIM_GUIDE.md); it replaces sections A and B below. What was wrong here:
 > - Test count: `requirements.txt` installs `ultralytics`, so one dataset test is skipped on a normal install:
->   it was **201 passed + 1 skipped** (202 collected), not 202 passed. Now 208 passed + 1 skipped.
+>   it was **201 passed + 1 skipped** (202 collected), not 202 passed. Now 209 passed + 1 skipped.
 > - "By hand" launch did not work outside Replit: the api-server needs `PORT=8080`; it crashed at start without
 >   an OpenAI key (fixed: the key is only needed by the image hog-check features); and the dashboard's dev
 >   server did not forward `/api` + `/api/ws` to the api-server (fixed: vite proxy when not on Replit).
+> - **v1 is one standalone drone** (Abdel, 2026-12-17): the fleet stays off by default; `fleet.fleet_size`
+>   (= `max_drones`) now defaults to 1 and both example configs say `enabled: false, fleet_size: 1`.
 > - "Not verified: SITL" is no longer true: the engine flew ArduPilot Copter-4.6.3 SITL end to end
 >   (`tools/demo_texas_hog_mission.py`). That run found and fixed: arming refused while the EKF settles
 >   (now retried up to 45 s), a false 99 % packet-loss alarm through MAVProxy, and the herd shrinking to one

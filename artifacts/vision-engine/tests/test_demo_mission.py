@@ -69,6 +69,7 @@ def test_demo_pushes_the_sounder_out_and_serves_the_engine_api(tmp_path, monkeyp
     brain = seen["ai"]["brain"]
     assert brain["target"]["size"] == 8 and len(brain["threats"]) >= 2 and brain["buffers"]
     assert seen["drone"]["telemetry"]["connected"] and seen["drone"]["health"]["resilience"] is not None
+    assert seen["drone"]["fleet"] is None and seen["drone"]["enabled"]   # v1: one standalone drone
     decision = (tmp_path / "logs" / "decision.jsonl").read_text()
     assert "escalating" in decision   # habituated hogs forced a tactic switch
 
