@@ -1,0 +1,87 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  Camera bench test: ONE real camera on a pole / window + the simulated drone
+#  (or ArduPilot SITL). Proves the whole chain on a real stream:
+#    stream -> detection + confidence -> alert + snapshot -> AI Command -> drone
+#
+#    cp config.camera-bench.example.yaml config.bench.yaml
+#    python -m agrishield --config config.bench.yaml --check
+#    python -m agrishield --config config.bench.yaml
+#
+#  The camera is chosen in .env, brand-agnostic (camera_sources.py):
+#    CAMERA_BACKEND=tapo_test   + TAPO_IP / TAPO_USER / TAPO_PASSWORD (default here)
+#    CAMERA_BACKEND=rtsp        + CAMERA_SOURCE=rtsp://ip:554/path (+ CAMERA_USER / CAMERA_PASSWORD)
+#    CAMERA_BACKEND=onvif       + CAMERA_SOURCE=ip:port
+#    CAMERA_BACKEND=usb         + CAMERA_SOURCE=0
+#  The real F450 never flies from this file: drone.type is sim, and only
+#  SIM_DRONE (mock autopilot / SITL on this PC) can replace it.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Simulation ON for the drone; the camera stays real because of sim_source: live.
+# (SIMULATION_MODE=false in .env also works: the drone is still type sim.)
+simulation: true
+
+cameras:
+  - name: "Bench camera"
+    backend: "${CAMERA_BACKEND:-tapo_test}"
+    source: "${CAMERA_SOURCE}"
+    username: "${CAMERA_USER}"
+    password: "${CAMERA_PASSWORD}"
+    sim_source: live              # real camera even in simulation mode
+    # Where the camera stands and looks, so a detection becomes a GPS point the
+    # simulated drone flies to. Defaults: the SITL farm in LIVE_SIM_GUIDE.md.
+    lat: ${BENCH_CAM_LAT:-31.46}
+    lon: ${BENCH_CAM_LON:--100.44}
+    heading_deg: ${BENCH_CAM_HEADING:-0}
+    height_m: 3.0
+    tilt_deg: 15
+    hfov_deg: 95                  # Tapo C500 / C510W ~95-100; check your camera's datasheet
+    vfov_deg: 55
+    max_range_m: 80
+    # Turn OFF auto-tracking / patrol in the camera's app (Tapo: Smart Tracking + Patrol).
+    fixed_orientation: true
+    freeze_timeout_s: 20          # same picture for 20 s = stuck stream: reconnect
+
+detector:
+  model: yoloe-11s-seg.pt
+  device: cpu
+  min_conf: 0.3
+  analysis_fps: 3
+
+threat:
+  confirm_frames: 3
+  alert_interval_s: 60
+
+safety:
+  min_dispatch_conf: 0.5
+  max_distance_m: 400
+  cooldown_s: 120
+
+drone:
+  type: sim                       # built-in simulated drone ...
+  # ... or the MAVLink code path against SITL / the mock autopilot on this PC:
+  # SIM_DRONE=udpin:0.0.0.0:14550 (sim_vehicle.py) or tcp:127.0.0.1:5760
+  sim_connection: "${SIM_DRONE}"
+  sim_home_lat: ${BENCH_CAM_LAT:-31.46}
+  sim_home_lon: ${BENCH_CAM_LON:--100.44}
+
+autonomy:
+  enabled: true
+
+fleet:
+  enabled: false
+  fleet_size: 1
+
+logging:
+  structured: true                # data/logs/{vision,decision,mavlink,errors}.jsonl
+
+notify:
+  telegram:
+    bot_token: "${TELEGRAM_BOT_TOKEN}"
+    chat_id: "${TELEGRAM_CHAT_ID}"
+
+web:
+  host: 0.0.0.0
+  port: 8090
+
+storage:
+  data_dir: data

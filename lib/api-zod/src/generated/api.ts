@@ -181,7 +181,52 @@ export const GetDroneAiResponse = zod.object({
   "text": zod.string(),
   "confidence": zod.number().nullish(),
   "data": zod.record(zod.string(), zod.unknown()).optional()
+})),
+  "perception": zod.object({
+  "cameras": zod.array(zod.object({
+  "name": zod.string(),
+  "kind": zod.string().describe('rgb or thermal'),
+  "mount": zod.string().nullish(),
+  "backend": zod.string().describe('rtsp, http, usb, csi, gstreamer, onvif, file or tapo_test'),
+  "source": zod.string().nullish().describe('Source with the password hidden'),
+  "connected": zod.boolean(),
+  "fps": zod.number(),
+  "analysisFps": zod.number(),
+  "frameAgeS": zod.number().nullable(),
+  "stale": zod.boolean(),
+  "frozenS": zod.number().describe('Seconds the live picture has not changed (stuck stream)'),
+  "reconnects": zod.number(),
+  "freezes": zod.number(),
+  "error": zod.string().nullable(),
+  "standby": zod.boolean().optional(),
+  "scene": zod.string().nullish(),
+  "framesAnalysed": zod.number().optional(),
+  "detections": zod.array(zod.object({
+  "label": zod.string(),
+  "name": zod.string(),
+  "confidence": zod.number(),
+  "trackId": zod.number().nullable(),
+  "dispatch": zod.boolean()
+})),
+  "detectionsTotal": zod.number().describe('All live detections (the list holds the most confident 8)'),
+  "ignored": zod.array(zod.object({
+  "label": zod.string(),
+  "confidence": zod.number(),
+  "reason": zod.string().nullable()
 }))
+})),
+  "alerts": zod.array(zod.object({
+  "id": zod.string(),
+  "time": zod.number(),
+  "kind": zod.string(),
+  "message": zod.string(),
+  "camera": zod.string().nullable(),
+  "label": zod.string().nullable(),
+  "name": zod.string().nullable(),
+  "confidence": zod.number().nullable(),
+  "snapshot": zod.string().nullable().describe('<day>\/<file>.jpg, served at \/api\/drone\/snapshots\/<day>\/<file>.jpg')
+}))
+}).optional().describe('What the cameras see right now (any backend) and the latest alerts')
 })
 
 

@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { AiExplanation } from './aiExplanation';
+import type { AiPerception } from './aiPerception';
 import type { DroneAiBrain } from './droneAiBrain';
 import type { DroneAiHabituation } from './droneAiHabituation';
 import type { DroneAiPayload } from './droneAiPayload';
@@ -29,4 +30,5 @@ export interface DroneAi {
   payload?: DroneAiPayload;
   terrainFeatures?: number;
   explanations: AiExplanation[];
+  perception?: AiPerception;
 }

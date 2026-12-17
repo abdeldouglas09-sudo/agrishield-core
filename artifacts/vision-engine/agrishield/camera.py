@@ -10,13 +10,16 @@ from __future__ import annotations
 import logging
 import os
 import re
-import sys
 import threading
 import time
+import zlib
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
+from . import camera_sources
+from .camera_sources import CameraSourceError
 
 # Use TCP for RTSP: UDP drops packets over Wi-Fi and produces smeared frames.
 # "timeout" is the RTSP socket I/O timeout in microseconds on FFmpeg 5+;
@@ -30,6 +33,10 @@ OPEN_TIMEOUT_S = 10.0
 READ_TIMEOUT_S = 5.0
 # Reconnect if no good frame arrives for this long, even if reads "succeed".
 STALL_TIMEOUT_S = 10.0
+# Reconnect if a live source keeps sending the exact same picture this long
+# (encoder or decoder stuck: the stream is "up" but the image is frozen).
+# A real sensor never repeats bit for bit: noise and every key frame differ.
+FREEZE_TIMEOUT_S = 20.0
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +61,13 @@ class CameraReader:
         name: str,
         source: str,
         *,
+        backend: str = "auto",
+        username: str = "",
+        password: str = "",
+        fps: float = 0.0,
+        onvif_profile: int = 0,
+        stream: str = "",
+        freeze_timeout_s: float = FREEZE_TIMEOUT_S,
         loop_files: bool = True,
         open_timeout_s: float = OPEN_TIMEOUT_S,
         read_timeout_s: float = READ_TIMEOUT_S,
@@ -63,8 +77,18 @@ class CameraReader:
     ):
         self.name = name
         self.source = source
+        self.backend = camera_sources.normalise_backend(backend, source)
+        self.username = username
+        self.password = password
+        self.capture_fps = fps
+        self.onvif_profile = onvif_profile
+        self.stream = stream
+        self.freeze_timeout_s = freeze_timeout_s
         self.loop_files = loop_files
-        self.is_file = "://" not in source and not source.isdigit()
+        self.is_file = self.backend == "file"
+        self.opened_url: str | None = None   # what was actually opened (e.g. the RTSP URL an onvif camera gave)
+        self.frozen_s = 0.0                  # how long the live picture has not changed
+        self.freezes = 0                     # times a frozen picture forced a reconnect
         self._lock = threading.Lock()
         self._frame: Frame | None = None
         self._stop = threading.Event()
@@ -111,49 +135,55 @@ class CameraReader:
     def status(self) -> dict:
         return {
             "name": self.name,
-            "source": redact(self.source),
+            "backend": self.backend,
+            "source": redact(self.opened_url or self.source),
             "connected": self.connected,
             "fps": round(self.fps, 1),
             "resolution": list(self.resolution) if self.resolution else None,
             "error": self.last_error,
             "reconnects": self.reconnects,
+            "frozen_s": round(self.frozen_s, 1),
+            "freezes": self.freezes,
             "frame_age_s": None if (a := self.frame_age_s()) is None else round(a, 1),
         }
 
     # ── Internals ─────────────────────────────────────────────────────────────
 
     def _open(self) -> cv2.VideoCapture:
-        src: str | int = int(self.source) if self.source.isdigit() else self.source
-        if isinstance(src, str) and "://" in src:
-            params: list[int] = []
-            if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
-                params += [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, int(self.open_timeout_s * 1000)]
-            if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
-                params += [cv2.CAP_PROP_READ_TIMEOUT_MSEC, int(self.read_timeout_s * 1000)]
-            cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG, params) if params else cv2.VideoCapture(src, cv2.CAP_FFMPEG)
-        elif isinstance(src, int) and sys.platform == "win32":
-            # USB / UVC devices (laptop webcam, 5.8 GHz analog receivers, USB
-            # thermal cores): DirectShow opens cheap capture sticks faster and
-            # more reliably than the default Media Foundation backend.
-            cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
-            if not cap.isOpened():
-                cap.release()
-                cap = cv2.VideoCapture(src)
-        else:
-            cap = cv2.VideoCapture(src)
-        if isinstance(src, int) and self.size:
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
+        spec = camera_sources.resolve(
+            self.backend, self.source, username=self.username, password=self.password, size=self.size,
+            fps=self.capture_fps, onvif_profile=self.onvif_profile, stream=self.stream,
+            timeout=self.open_timeout_s)
+        self.opened_url = spec.target if isinstance(spec.target, str) else None
+        return camera_sources.open_capture(spec, size=self.size, fps=self.capture_fps,
+                                           open_timeout_s=self.open_timeout_s,
+                                           read_timeout_s=self.read_timeout_s)
+
+    def _link_event(self, state: str, reason: str | None = None) -> None:
         try:
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        except Exception:  # not all backends support it
+            from . import jsonlog
+            jsonlog.log_event("vision", "camera_link", camera=self.name, backend=self.backend, state=state,
+                              reason=reason, reconnects=self.reconnects, source=redact(self.opened_url or self.source))
+        except Exception:  # logging must never stop the camera
             pass
-        return cap
+
+    @staticmethod
+    def _signature(img: np.ndarray) -> int:
+        """Cheap fingerprint of a frame: CRC of every 4th pixel."""
+        return zlib.crc32(np.ascontiguousarray(img[::4, ::4]).data)
 
     def _run(self) -> None:
         backoff = 1.0
         while not self._stop.is_set():
-            cap = self._open()
+            try:
+                cap = self._open()
+            except CameraSourceError as exc:
+                self.connected = False
+                self.last_error = str(exc)
+                log.warning("[%s] %s (retry in %.0fs)", self.name, self.last_error, backoff)
+                self._stop.wait(backoff)
+                backoff = min(backoff * 2, self.max_backoff_s)
+                continue
             if not cap.isOpened():
                 self.connected = False
                 self.last_error = "cannot open stream (check IP, username/password, and that RTSP is enabled)"
@@ -163,7 +193,8 @@ class CameraReader:
                 backoff = min(backoff * 2, self.max_backoff_s)
                 continue
 
-            log.info("[%s] connected: %s", self.name, redact(self.source))
+            log.info("[%s] connected (%s): %s", self.name, self.backend, redact(self.opened_url or self.source))
+            self._link_event("connected")
             self.connected = True
             self.connected_since = time.time()
             self.last_error = None
@@ -173,6 +204,9 @@ class CameraReader:
             next_due = time.monotonic()
             last_good = time.monotonic()
             got_any = False
+            last_sig: int | None = None
+            changed_at = time.monotonic()
+            self.frozen_s = 0.0
 
             while not self._stop.is_set():
                 ok, img = cap.read()
@@ -195,6 +229,19 @@ class CameraReader:
                     got_any = True
                     backoff = 1.0  # only reset once the link actually delivers video
                 last_good = time.monotonic()
+                if not self.is_file and self.freeze_timeout_s > 0:
+                    sig = self._signature(img)
+                    if sig == last_sig:
+                        # Same picture again: do not publish it as a new frame (so it is
+                        # never re-analysed as fresh evidence and its age keeps growing).
+                        self.frozen_s = last_good - changed_at
+                        if self.frozen_s >= self.freeze_timeout_s:
+                            self.freezes += 1
+                            self.last_error = f"picture frozen for {self.frozen_s:.0f}s (stream stuck), reconnecting"
+                            log.warning("[%s] %s", self.name, self.last_error)
+                            break
+                        continue
+                    last_sig, changed_at, self.frozen_s = sig, last_good, 0.0
                 self._index += 1
                 now = time.time()
                 with self._lock:
@@ -218,6 +265,8 @@ class CameraReader:
 
             cap.release()
             was_connected = self.connected
+            if was_connected:
+                self._link_event("disconnected", self.last_error)
             self.connected = False
             self.connected_since = None
             self.fps = 0.0
@@ -232,3 +281,11 @@ class CameraReader:
             else:
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, self.max_backoff_s)
+
+
+def camera_reader_args(cam, simulation: bool = False) -> dict:
+    """CameraReader keyword arguments for a config.CameraConfig."""
+    args = dict(cam.capture(simulation))
+    args["size"] = tuple(cam.capture_size) if getattr(cam, "capture_size", None) else None
+    args["freeze_timeout_s"] = getattr(cam, "freeze_timeout_s", FREEZE_TIMEOUT_S)
+    return args

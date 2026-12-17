@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import logging
 import queue
 import shutil
@@ -20,6 +21,12 @@ import requests
 from .config import NotifyConfig
 
 log = logging.getLogger(__name__)
+
+
+def _slug(text: str, limit: int = 24) -> str:
+    """File-name-safe ASCII piece: "Optical (5.8 GHz)" -> "optical-5-8-ghz"."""
+    out = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return out[:limit].strip("-")
 
 
 class EventStore:
@@ -73,10 +80,16 @@ class EventStore:
         event_id = uuid.uuid4().hex[:12]
         ev = {"id": event_id, "time": time.time(), "kind": kind, "message": message, **data, "snapshot": None}
         if image is not None:
-            day = datetime.now().strftime("%Y%m%d")
+            # data/snapshots/<YYYYMMDD>/<HHMMSS>_<kind>_<camera>_<label>_<id>.jpg :
+            # one folder per day (pruned by keep_snapshot_days), and a name that
+            # says what and where without opening events.jsonl.
+            now = datetime.now()
+            day = now.strftime("%Y%m%d")
             folder = self.snap_dir / day
             folder.mkdir(exist_ok=True)
-            name = f"{datetime.now().strftime('%H%M%S')}_{event_id}.jpg"
+            parts = [now.strftime("%H%M%S"), _slug(kind), _slug(str(data.get("camera") or "")),
+                     _slug(str(data.get("label") or "")), event_id]
+            name = "_".join(p for p in parts if p) + ".jpg"
             if cv2.imwrite(str(folder / name), image, [cv2.IMWRITE_JPEG_QUALITY, 85]):
                 ev["snapshot"] = f"{day}/{name}"
         with self._lock:

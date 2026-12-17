@@ -33,6 +33,7 @@ import secrets
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .mission import MissionTarget
@@ -120,6 +121,17 @@ def _health(shield: "AgriShield") -> dict:
     }
 
 
+def _perception(shield: "AgriShield") -> dict | None:
+    fn = getattr(shield, "perception", None)
+    if fn is None:
+        return None
+    try:
+        return fn()
+    except Exception:
+        log.exception("perception status failed")
+        return None
+
+
 def create_drone_router(shield: "AgriShield") -> APIRouter:
     router = APIRouter(prefix="/api/drone")
     deps = [Depends(make_auth(shield))]
@@ -136,17 +148,28 @@ def create_drone_router(shield: "AgriShield") -> APIRouter:
             "missions": shield.missions.status() if shield.missions else None,
             "failsafe": failsafe.status() if failsafe is not None and hasattr(failsafe, "status") else None,
             "fleet": shield.fleet.status() if getattr(shield, "fleet", None) is not None else None,
-            "ai": shield.missions.ai_status(max(shield.missions.explain.last_seq - 20, 0))
+            "ai": {**shield.missions.ai_status(max(shield.missions.explain.last_seq - 20, 0)),
+                   "perception": _perception(shield)}
             if shield.missions is not None else None,
             "health": _health(shield),
         }
 
     @router.get("/ai", dependencies=deps)
     def ai(since: int = 0) -> dict:
-        """The tactical brain: target, threats, predicted escape, push, tactic, and the explanation feed."""
-        if shield.missions is None:
-            return {"enabled": False, "active": False, "explanations": [], "last_seq": 0}
-        return shield.missions.ai_status(max(since, 0))
+        """The tactical brain: target, threats, predicted escape, push, tactic, and the explanation feed,
+        plus `perception`: live camera detections with confidence, and the latest alerts."""
+        out = ({"enabled": False, "active": False, "explanations": [], "last_seq": 0} if shield.missions is None
+               else shield.missions.ai_status(max(since, 0)))
+        return {**out, "perception": _perception(shield)}
+
+    @router.get("/snapshots/{day}/{name}", dependencies=deps)
+    def snapshot(day: str, name: str):
+        """Alert snapshot JPEG (data/snapshots/<day>/<name>), for AI Command."""
+        store = getattr(shield, "store", None)
+        p = store.snapshot_path(f"{day}/{name}") if store is not None else None
+        if p is None:
+            raise HTTPException(404, "snapshot not found")
+        return FileResponse(p, media_type="image/jpeg")
 
     @router.get("/health", dependencies=deps)
     def health() -> dict:

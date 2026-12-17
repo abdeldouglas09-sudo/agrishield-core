@@ -6,8 +6,13 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from './aiAlert';
 export * from './aiExplanation';
 export * from './aiExplanationData';
+export * from './aiPerception';
+export * from './aiPerceptionCamera';
+export * from './aiPerceptionCameraDetectionsItem';
+export * from './aiPerceptionCameraIgnoredItem';
 export * from './apiError';
 export * from './camera';
 export * from './cameraInput';

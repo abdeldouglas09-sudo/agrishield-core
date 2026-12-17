@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from pathlib import Path
 import time
 from typing import Callable
 
@@ -16,7 +17,7 @@ import itertools
 from collections import deque
 from dataclasses import dataclass, field
 
-from .camera import CameraReader
+from .camera import CameraReader, camera_reader_args
 from .conditions import Scene, enhance
 from .config import AppConfig, CameraConfig
 from .dataset import DatasetRecorder
@@ -87,8 +88,7 @@ class CameraPipeline:
     def __init__(self, app: "AgriShield", cam: CameraConfig, detector_factory: DetectorFactory):
         self.app = app
         self.cfg = cam
-        self.reader = CameraReader(cam.name, cam.resolved_source(getattr(app.cfg, "simulation", False)),
-                                   size=tuple(cam.capture_size) if getattr(cam, "capture_size", None) else None)
+        self.reader = CameraReader(cam.name, **camera_reader_args(cam, getattr(app.cfg, "simulation", False)))
         self.detector_factory = detector_factory
         self.detector: Detector | None = None
         self.analyzer = ThreatAnalyzer(app.cfg.threat, app.watch, app.cfg.safety.min_dispatch_conf)
@@ -476,6 +476,12 @@ class AgriShield:
         drone = f"fleet ({len(self.fleet.vehicles)})" if self.fleet is not None else self.cfg.drone.type
         self.store.add("system", "تم تشغيل النظام", cameras=[p.cfg.name for p in self.pipelines], drone=drone)
         log.info("AgriShield running with %d camera(s), drone: %s", len(self.pipelines), drone)
+        for p in self.pipelines:
+            log.info("  camera %-20s %-9s %s", p.cfg.name, p.reader.backend, p.reader.status()["source"])
+        root = Path(self.cfg.storage.data_dir).resolve()
+        logs = Path(self.cfg.logging.folder).resolve() if self.cfg.logging.folder else root / "logs"
+        log.info("  data: alerts %s | snapshots %s | logs %s", root / "events.jsonl", root / "snapshots",
+                 logs if self.cfg.logging.structured else "off")
 
     def stop(self) -> None:
         self._stop.set()
@@ -839,9 +845,13 @@ class AgriShield:
                           optical_conf=round(ev.confidence, 3), track=ev.track_id, verdict=verdict, detail=why)
         tr = cam.analyzer.tracks.get(ev.track_id)
         if verdict == "confirmed":
-            self.notifier.send(self.store.add(
-                "thermal_confirmed", f"🌡️ الكاميرا الحرارية أكّدت {ev.display} ({why}) - {cam.cfg.name}",
-                image=image, **base))
+            # One alert (+ snapshot, + Telegram) per camera and class per alert
+            # interval: a sounder gives many track ids, each asking the thermal
+            # camera. The confirmation itself still goes on to dispatch below.
+            if not self._throttled(("thermal_confirmed", cam.cfg.name, ev.label), self.cfg.threat.alert_interval_s):
+                self.notifier.send(self.store.add(
+                    "thermal_confirmed", f"🌡️ الكاميرا الحرارية أكّدت {ev.display} ({why}) - {cam.cfg.name}",
+                    image=image, **base))
             if tr is not None:
                 tr.dispatch_requested = True
             raw = cam.reader.latest()
@@ -1238,6 +1248,64 @@ class AgriShield:
                   and self.failsafe.events[0].action != "none")
         return of_mission(cur.state if cur else None, rc_override=bool(t and t.rc_override and t.armed),
                           failsafe_active=fs).name
+
+    # Event kinds that are not detections / alerts (shown elsewhere on the dashboard).
+    NOT_ALERTS = ("system", "knowledge", "mission", "fleet", "failsafe")
+
+    def perception(self, alerts: int = 12, max_dets: int = 8) -> dict:
+        """What the cameras see right now and the latest alerts, for AI Command.
+
+        Per camera: link state (backend, fps, frozen / stale, reconnects) and the
+        live detections with confidence; ignored boxes (livestock, wrong size)
+        are listed separately so it is clear why they do not count."""
+        stale_s = self.cfg.safety.camera_stale_s
+        cams = []
+        for p in self.pipelines:
+            r = p.reader
+            age = r.frame_age_s()
+            stale = age is None or age > stale_s
+            watch = self.watch
+            # An old picture (stale) or a thermal camera on standby (last woken
+            # minutes ago) has nothing to say about "now".
+            live = not stale and not p.standby
+            dets = sorted(p.last_detections if live else [], key=lambda d: -d.confidence)
+            cams.append({
+                "name": p.cfg.name,
+                "kind": p.cfg.kind,
+                "mount": p.cfg.mount,
+                "backend": r.backend,
+                "source": r.status()["source"],
+                "connected": r.connected,
+                "fps": round(r.fps, 1),
+                "analysis_fps": round(p.analysis_fps, 1),
+                "frame_age_s": None if age is None else round(age, 1),
+                "stale": stale,
+                "frozen_s": round(r.frozen_s, 1),
+                "reconnects": r.reconnects,
+                "freezes": r.freezes,
+                "error": r.last_error or p.error,
+                "standby": p.standby,
+                "scene": p.scene.kind if p.scene else None,
+                "frames_analysed": p.frames_analysed,
+                "detections": [
+                    {"label": d.label, "name": watch[d.label].display if d.label in watch else d.label,
+                     "confidence": round(d.confidence, 3), "track_id": d.track_id,
+                     "dispatch": bool(watch[d.label].dispatch) if d.label in watch else False}
+                    for d in dets[:max_dets]
+                ],
+                "detections_total": len(dets),
+                "ignored": [{"label": d.label, "confidence": round(d.confidence, 3), "reason": d.rejected}
+                            for d in (p.last_rejected if live else [])][:max_dets],
+            })
+        recent = [e for e in self.store.recent(200) if e.get("kind") not in self.NOT_ALERTS][:alerts]
+        return {
+            "cameras": cams,
+            "alerts": [
+                {k: e.get(k) for k in ("id", "time", "kind", "message", "camera", "label", "name", "confidence",
+                                       "snapshot", "mission_id", "reason")}
+                for e in recent
+            ],
+        }
 
     def status(self) -> dict:
         drone = None

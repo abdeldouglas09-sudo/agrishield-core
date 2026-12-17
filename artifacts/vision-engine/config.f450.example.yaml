@@ -18,6 +18,9 @@
 #  between the bench and the real drone is ONE line in .env:
 #    SIMULATION_MODE=true    test videos / laptop webcam + simulated drone
 #    SIMULATION_MODE=false   UVC receivers + the drone on the LR900-F COM port
+#  Cameras are chosen in .env too (CAMERA_BACKEND / CAMERA_SOURCE), so a USB
+#  receiver, an RTSP / ONVIF IP camera, a Pi CSI camera or a bench Tapo plug in
+#  without touching this file.
 # ─────────────────────────────────────────────────────────────────────────────
 
 simulation: true                  # SIMULATION_MODE in .env overrides this
@@ -27,10 +30,20 @@ cameras:
   # receiver. Windows numbers webcams 0, 1, 2...: the laptop's own webcam is
   # usually 0, so the receiver is often 1. `python -m agrishield --check` shows
   # which index gives a picture.
+  #
+  # Any camera works here: the engine is brand-agnostic. Pick it in .env:
+  #   CAMERA_BACKEND  usb | rtsp | http | csi | gstreamer | onvif | file | tapo_test
+  #   CAMERA_SOURCE   1 / rtsp://... / host:port / pipeline / path (see .env.example)
+  # Default (both empty): usb receiver at OPTICAL_CAMERA (old .env files keep working).
   - name: "Optical (5.8 GHz)"
-    source: "${OPTICAL_CAMERA}"
-    sim_source: "${SIM_OPTICAL}"  # a test video, an image, or "0" = the laptop webcam
-    capture_size: [720, 480]      # the receiver's native size
+    backend: "${CAMERA_BACKEND:-usb}"
+    source: "${CAMERA_SOURCE:-${OPTICAL_CAMERA}}"
+    username: "${CAMERA_USER}"    # rtsp / onvif only, when the URL has no user:password
+    password: "${CAMERA_PASSWORD}"
+    # a test video, an image, "0" = the laptop webcam, or "live" = the real
+    # camera above with the simulated drone (bench test of a real stream)
+    sim_source: "${SIM_OPTICAL}"
+    capture_size: [720, 480]      # usb / csi: the receiver's native size
     mount: drone                  # position/height/heading come from drone telemetry
     tilt_deg: 30                  # camera pitch below the horizon (90 = straight down)
     hfov_deg: 100                 # GUESS for the KC04 lens; measure it
@@ -46,7 +59,8 @@ cameras:
   # camera for the check to mean anything (same mount, same direction).
   - name: "Thermal (USB)"
     kind: thermal
-    source: "${THERMAL_CAMERA}"
+    backend: "${THERMAL_BACKEND:-usb}"
+    source: "${THERMAL_SOURCE:-${THERMAL_CAMERA}}"
     sim_source: "${SIM_THERMAL}"
     mount: drone
     tilt_deg: 30

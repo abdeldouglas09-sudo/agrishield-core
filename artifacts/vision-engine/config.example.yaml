@@ -5,15 +5,17 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 cameras:
-  # TP-Link Tapo (C500 / C510W / C520WS / C200 ...).
-  # In the Tapo app: Camera settings > Advanced settings > Camera account
-  # create a username + password. Use THAT account here (not your TP-Link login).
-  - name: "Tapo Gate"
-    tapo:
-      ip: 192.168.1.50            # camera IP (Tapo app > Device info, or your router)
-      username: "camuser"
-      password: "${TAPO_PASSWORD}"
-      stream: stream1             # stream2 = 640x360, lighter for Raspberry Pi
+  # Any brand of camera: `backend` says how to open it (camera_sources.py):
+  #   rtsp | http | usb | csi | gstreamer | onvif | file | tapo_test | auto
+  # Here both come from .env (CAMERA_BACKEND / CAMERA_SOURCE), so the same file
+  # works with an RTSP or ONVIF IP camera, a USB camera, a Pi CSI camera, or the
+  # Tapo bench camera (CAMERA_BACKEND=tapo_test + TAPO_IP / TAPO_USER /
+  # TAPO_PASSWORD). Default: tapo_test, the current bench camera.
+  - name: "Gate camera"
+    backend: "${CAMERA_BACKEND:-tapo_test}"
+    source: "${CAMERA_SOURCE}"
+    username: "${CAMERA_USER}"    # rtsp / onvif URLs without user:password
+    password: "${CAMERA_PASSWORD}"
     # Where the camera is, for sending the drone. Take lat/lon from Google Maps
     # (long-press on the camera location).
     lat: 31.950000
@@ -24,8 +26,9 @@ cameras:
     hfov_deg: 95                  # horizontal field of view (Tapo C500/C510W ~ 95-100)
     vfov_deg: 55
     max_range_m: 80
-    # Tapo app: turn OFF Smart Tracking / Auto-Tracking and Patrol for this camera.
-    # If it can move on its own, set this to false (drone then goes to the camera itself).
+    # Turn OFF any auto-tracking / patrol / PTZ tour in the camera's own app
+    # (Tapo: Smart Tracking + Patrol). If it can move on its own, set this to
+    # false (the drone then goes to the camera itself).
     fixed_orientation: true
     # Night: leave the Tapo night mode on "Auto" (IR). The engine notices the grey
     # IR picture and sharpens it before detection. The C500 IR reaches ~30 m:
@@ -43,9 +46,22 @@ cameras:
   #   vfov_deg: 48
   #   kind: rgb                   # or "thermal" for a thermal gimbal camera (body heat)
 
-  # Any other camera works with a plain URL:
-  # - name: "Field cam"
-  #   source: "rtsp://user:pass@192.168.1.60:554/stream1"
+  # More cameras, written out (no .env needed):
+  # - name: "Field cam"               # any RTSP camera (Hikvision, Dahua, Reolink, ...)
+  #   backend: rtsp
+  #   source: "rtsp://192.168.1.60:554/Streaming/Channels/101"
+  #   username: "admin"
+  #   password: "${FIELD_CAM_PASSWORD}"
+  # - name: "ONVIF cam"               # the camera tells us its own RTSP URL
+  #   backend: onvif
+  #   source: "192.168.1.61:80"
+  #   onvif_profile: 0                # 0 main stream, 1 sub stream
+  # - name: "Pi camera"               # Raspberry Pi CSI module (needs OpenCV with GStreamer)
+  #   backend: csi
+  #   capture_size: [1280, 720]
+  #   fps: 15
+  # - name: "Old style"               # plain URL, backend guessed (auto)
+  #   source: "rtsp://user:pass@192.168.1.62:554/stream1"
   #   lat: 31.9505
   #   lon: 35.9310
   #   heading_deg: 180

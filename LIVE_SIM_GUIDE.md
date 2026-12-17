@@ -201,6 +201,86 @@ This path (real detector on sample videos + SITL) was not run in the test contai
 with the scripted hogs above. Do not run the demo and `python -m agrishield` at the same time: both serve port 8090 and both would fly the
 SITL copter.
 
+## 8. A real camera (the Tapo) with the simulated drone
+
+The camera layer is brand-agnostic (`CAMERA_BACKEND` in `.env`, see
+`artifacts/vision-engine/docs/CAMERAS_AND_LOGS.md`). The Tapo is only the bench camera: `tapo_test`.
+
+Tested on 2026-12-17 in the container against a **mock** Tapo (MediaMTX RTSP server with a camera account,
+ffmpeg playing `samples/sounder-field.mp4`): detections with confidence, alerts with snapshots and the autonomous
+launch showed on AI Command; unplugging the stream reconnected; a frozen picture went STALE and reconnected. Your
+real Tapo and your Wi-Fi were not tested from here.
+
+**8a. Once, in the Tapo app:** camera → Settings → Advanced settings → *Camera account*: create a username and
+password (this is NOT your TP-Link login). Note the IP (Settings → Device info). Turn **off** Smart Tracking /
+Auto-Tracking and Patrol, so the picture never moves.
+
+**8b. Once, let WSL reach the camera on your Wi-Fi.** WSL2's default NAT usually reaches LAN devices, but a VPN or
+firewall can block it. First test:
+
+```bash
+sudo apt install -y ffmpeg
+ping -c 3 192.168.1.50                           # your Tapo's IP
+ffprobe -v error -rtsp_transport tcp -show_entries stream=width,height \
+  "rtsp://CAMUSER:CAMPASS@192.168.1.50:554/stream2"
+```
+
+If ping or ffprobe fails, switch WSL to mirrored networking (Windows 11 22H2 or newer). In **PowerShell**:
+
+```powershell
+notepad $env:USERPROFILE\.wslconfig
+```
+
+put these two lines in it, save, then run `wsl --shutdown` and open Ubuntu again:
+
+```
+[wsl2]
+networkingMode=mirrored
+```
+
+If `ffprobe` still fails from Windows too (try the same URL in VLC: Media → Open Network Stream), the problem is
+the camera account, the IP, or the camera's RTSP, not WSL. A password with `@` or `/` must be URL-encoded in the
+ffprobe line (`@` = `%40`); the engine encodes it for you.
+
+**8c. `.env`** (in `artifacts/vision-engine`):
+
+```
+SIMULATION_MODE=true
+CAMERA_BACKEND=tapo_test
+TAPO_IP=192.168.1.50
+TAPO_USER=CAMUSER
+TAPO_PASSWORD=CAMPASS
+TAPO_STREAM=stream2
+SESSION_SECRET=change-me-to-a-long-random-string
+```
+
+(`stream2` = 640x360, light on the laptop CPU; `stream1` = full resolution.)
+
+**8d. Check, then run** (stop Terminal 4 first: only one program may serve port 8090):
+
+```bash
+cd ~/agrishield-core/artifacts/vision-engine && source .venv/bin/activate
+cp config.camera-bench.example.yaml config.bench.yaml     # first time only
+python -m agrishield --config config.bench.yaml --check  # expect: [OK] Bench camera: receiving video 640x360 (tapo_test)
+python -m agrishield --config config.bench.yaml
+```
+
+Terminals 2 and 3 (api-server, dashboard) stay as in step 5. Open **http://localhost:23028/ai**: the *Live
+detections* panel shows the camera (backend, fps, AI rate, reconnects) with each detection and its confidence;
+*Alerts* shows sightings with the snapshot. Walk in front of the camera: `person` appears; a confirmed hog
+(a hog video on a phone held in front of the lens should do it; not tried) launches the simulated drone toward the spot the camera
+points at. Set `BENCH_CAM_LAT`, `BENCH_CAM_LON`, `BENCH_CAM_HEADING` in `.env` to where the camera really stands
+and looks.
+
+With SITL instead of the built-in drone: keep Terminal 1 running and add `SIM_DRONE=udpin:0.0.0.0:14550` to `.env`.
+
+**8e. Field tests to do with it:** pull the camera's power for 30 s (AI Command: OFFLINE, then back with
+reconnects +1); block the lens (detections stop, nothing launches); turn Smart Tracking on (the GPS spot moves:
+that is why it must stay off).
+
+Logs: `data/logs/{vision,decision,mavlink,errors}.jsonl` (camera drops are `camera_link` lines in
+`vision.jsonl`), alerts in `data/events.jsonl`, snapshots in `data/snapshots/<YYYYMMDD>/`.
+
 ## Only Replit, no laptop
 
 Replit cannot reach SITL on your laptop. In the Replit Shell you can still run the whole pipeline with the
@@ -221,6 +301,8 @@ and open the AI Command page of your Replit preview. `SESSION_SECRET` comes from
 | Dashboard 401 / engine errors in Terminal 2 | `SESSION_SECRET` differs between `~/agrishield.env` and `vision-engine/.env` |
 | `low_battery` failsafe on the 2nd or 3rd run | SITL's simulated battery does not recharge: restart Terminal 1 (`-w`) |
 | mission stops with pilot takeover | you changed the flight mode in MAVProxy: that is the pilot-override path working (the engine stands down) |
+| Bench camera `cannot open stream` | wrong TAPO_IP / camera account, or WSL cannot reach the LAN: step 8b |
+| Bench camera `FROZEN`, then reconnects | the camera kept sending the same picture; if it repeats, reboot the camera |
 | `PORT environment variable is required` | start api-server with `PORT=8080`, dashboard with `PORT=23028 BASE_PATH=/` |
 
 **Never point the demo at the real F450**: it invents hogs. The script refuses serial ports and non-local

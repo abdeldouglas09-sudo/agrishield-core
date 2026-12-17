@@ -226,6 +226,85 @@ export type DroneAiHabituation = { [key: string]: unknown };
 
 export type DroneAiPayload = { [key: string]: unknown };
 
+export type AiPerceptionCameraDetectionsItem = {
+  label: string;
+  name: string;
+  confidence: number;
+  /** @nullable */
+  trackId: number | null;
+  dispatch: boolean;
+};
+
+export type AiPerceptionCameraIgnoredItem = {
+  label: string;
+  confidence: number;
+  /** @nullable */
+  reason: string | null;
+};
+
+export interface AiPerceptionCamera {
+  name: string;
+  /** rgb or thermal */
+  kind: string;
+  /** @nullable */
+  mount?: string | null;
+  /** rtsp, http, usb, csi, gstreamer, onvif, file or tapo_test */
+  backend: string;
+  /**
+     * Source with the password hidden
+     * @nullable
+     */
+  source?: string | null;
+  connected: boolean;
+  fps: number;
+  analysisFps: number;
+  /** @nullable */
+  frameAgeS: number | null;
+  stale: boolean;
+  /** Seconds the live picture has not changed (stuck stream) */
+  frozenS: number;
+  reconnects: number;
+  freezes: number;
+  /** @nullable */
+  error: string | null;
+  standby?: boolean;
+  /** @nullable */
+  scene?: string | null;
+  framesAnalysed?: number;
+  detections: AiPerceptionCameraDetectionsItem[];
+  /** All live detections (the list holds the most confident 8) */
+  detectionsTotal: number;
+  ignored: AiPerceptionCameraIgnoredItem[];
+}
+
+export interface AiAlert {
+  id: string;
+  time: number;
+  kind: string;
+  message: string;
+  /** @nullable */
+  camera: string | null;
+  /** @nullable */
+  label: string | null;
+  /** @nullable */
+  name: string | null;
+  /** @nullable */
+  confidence: number | null;
+  /**
+     * <day>/<file>.jpg, served at /api/drone/snapshots/<day>/<file>.jpg
+     * @nullable
+     */
+  snapshot: string | null;
+}
+
+/**
+ * What the cameras see right now (any backend) and the latest alerts
+ */
+export interface AiPerception {
+  cameras: AiPerceptionCamera[];
+  alerts: AiAlert[];
+}
+
 export interface DroneAi {
   engineReachable: boolean;
   /** autonomy.enabled in the engine config */
@@ -245,6 +324,7 @@ export interface DroneAi {
   payload?: DroneAiPayload;
   terrainFeatures?: number;
   explanations: AiExplanation[];
+  perception?: AiPerception;
 }
 
 /**

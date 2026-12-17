@@ -37,6 +37,12 @@ def wait_for(pred, timeout=20.0, step=0.05):
 # ── Config ────────────────────────────────────────────────────────────────────
 
 def test_example_config_loads(monkeypatch):
+    # The example's gate camera is the Tapo bench profile (backend tapo_test),
+    # configured from .env only.
+    for k in ("CAMERA_BACKEND", "CAMERA_SOURCE", "TAPO_STREAM"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TAPO_IP", "192.168.1.50")
+    monkeypatch.setenv("TAPO_USER", "camuser")
     monkeypatch.setenv("TAPO_PASSWORD", "p@ss/word")
     cfg = load_config(ROOT / "config.example.yaml")
     cam = cfg.cameras[0]
