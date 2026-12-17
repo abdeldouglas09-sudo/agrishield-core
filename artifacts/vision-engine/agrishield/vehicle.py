@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass
@@ -47,6 +48,80 @@ class Telemetry:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+# ── Command confirmation (safety review item 4) ──────────────────────────────
+# An accepted COMMAND_ACK / set_mode() == True only means "the autopilot heard
+# it". A recovery command is done when the telemetry shows the mode it asked
+# for. Before this, a refused RTL left the drone GUIDED and armed while the
+# fleet showed "returning".
+
+COMMAND_STATES = ("requested", "acknowledged", "confirmed", "rejected", "timed_out", "failed")
+
+# Telemetry modes that confirm each recovery request.
+CONFIRMS = {
+    "RTL": frozenset({"RTL", "SMART_RTL", "LAND"}),
+    "SMART_RTL": frozenset({"SMART_RTL", "RTL", "LAND"}),
+    "LAND": frozenset({"LAND"}),
+    "BRAKE": frozenset({"BRAKE"}),
+    "LOITER": frozenset({"LOITER"}),
+    "HOLD": frozenset({"BRAKE", "LOITER", "POSHOLD"}),
+}
+
+
+def send_mode(v: "Vehicle", mode: str) -> bool:
+    """Send one recovery request through the vehicle's own method; never raises."""
+    fn = {"RTL": getattr(v, "rtl", None), "LAND": getattr(v, "land", None), "HOLD": getattr(v, "hold", None)}.get(mode)
+    try:
+        return bool(fn() if fn is not None else v.set_mode(mode))
+    except Exception:
+        return False
+
+
+@dataclass
+class CommandOutcome:
+    command: str
+    state: str = "requested"
+    detail: str = ""
+    requested_at: float = field(default_factory=time.monotonic)
+    finished_at: float | None = None
+
+    @property
+    def done(self) -> bool:
+        return self.state in ("confirmed", "rejected", "timed_out", "failed")
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "confirmed"
+
+    def finish(self, state: str, detail: str = "") -> "CommandOutcome":
+        self.state, self.detail, self.finished_at = state, detail or self.detail, time.monotonic()
+        return self
+
+    @classmethod
+    def request_mode(cls, v: "Vehicle", mode: str, timeout_s: float = 5.0, poll_s: float = 0.1) -> "CommandOutcome":
+        """Blocking: send `mode`, then wait for the telemetry to show it."""
+        mode = mode.upper()
+        out = cls(mode)
+        try:
+            sent = send_mode(v, mode)
+        except Exception as exc:   # pragma: no cover - send_mode already swallows
+            return out.finish("failed", repr(exc))
+        if not sent:
+            return out.finish("rejected", "autopilot refused the command")
+        out.state = "acknowledged"
+        want = CONFIRMS.get(mode, frozenset({mode}))
+        end = time.monotonic() + timeout_s
+        while True:
+            try:
+                t = v.telemetry()
+            except Exception as exc:
+                return out.finish("failed", repr(exc))
+            if t.mode in want:
+                return out.finish("confirmed", f"mode {t.mode}")
+            if time.monotonic() >= end:
+                return out.finish("timed_out", f"accepted but mode still {t.mode} after {timeout_s:.0f} s")
+            time.sleep(poll_s)
 
 
 # Flight modes in which a human pilot is flying (ArduCopter names). Seeing one

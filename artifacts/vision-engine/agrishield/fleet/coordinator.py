@@ -45,7 +45,7 @@ from typing import Callable
 
 from .. import failsafe
 from ..config import SafetyConfig
-from ..vehicle import Vehicle
+from ..vehicle import CONFIRMS, Vehicle, send_mode
 from . import energy, handover, herding
 from .config import FleetConfig
 from .geometry import XY, dist
@@ -60,6 +60,14 @@ log = logging.getLogger(__name__)
 PILOT_MODES = failsafe.PILOT_MODES
 FAILSAFE_MODES = failsafe.RECOVERY_MODES
 AIRBORNE_MANAGED = {"launching", "to_station", "on_duty", "herding", "verifying"}
+
+# Safety review item 4: a recovery command is only "done" when telemetry shows
+# the mode. Until then the drone is "recovering" (supervised, never shown as
+# returning / pilot). Refused or unconfirmed rungs escalate down the ladder;
+# the last rung is retried until the drone lands or a pilot takes it.
+RECOVERY_CONFIRM_S = 8.0
+RECOVERY_RETRY_S = 5.0
+RECOVERY_LADDERS = {"RTL": ("RTL", "LAND"), "LAND": ("LAND",), "HOLD": ("HOLD",)}
 GOTO_RESEND_S = 2.0
 ARRIVE_M = 8.0
 LAUNCH_TIMEOUT_S = 90.0
@@ -92,6 +100,7 @@ class Slot:
     verify_point: XY | None = None
     verify_arrived: float | None = None
     resume_state: str | None = None     # what to go back to after the look
+    pending: dict | None = None         # recovery command awaiting telemetry confirmation
 
     def to_dict(self) -> dict:
         return {"id": self.id, "state": self.state, "sector": self.sector, "relieving": self.relieving,
@@ -221,15 +230,13 @@ class FleetCoordinator:
                 self._release(s, "ground", "fault cleared by operator")
                 return True, "fault cleared"
             if command == "rtl":
-                ok = s.vehicle.rtl()
-                self._release(s, "returning", "operator RTL" + ("" if ok else " (RTL REFUSED)"))
+                ok = self._recover(s, "RTL", "returning", "operator RTL")
             elif command == "land":
-                ok = s.vehicle.land()
-                self._release(s, "returning", "operator LAND" + ("" if ok else " (LAND REFUSED)"))
+                ok = self._recover(s, "LAND", "returning", "operator LAND")
             elif command == "hold":
-                ok = s.vehicle.hold()
-                # The operator has the drone now: never commanded again until landed.
-                self._release(s, "pilot", "operator HOLD" + ("" if ok else " (HOLD REFUSED)"))
+                # The operator has the drone once BRAKE/LOITER is confirmed:
+                # never commanded again until landed.
+                ok = self._recover(s, "HOLD", "pilot", "operator HOLD")
             else:
                 return False, f"unknown command {command}"
             return ok, "ok" if ok else "autopilot refused"
@@ -412,6 +419,9 @@ class FleetCoordinator:
                 self._release(s, "returning" if t.armed else "ground", "link restored")
         if s.state == "fault":
             return
+        if s.state == "recovering":
+            self._recovery_step(s, t)
+            return
         if s.state in ("returning", "pilot", "lost"):
             if not t.armed:
                 self._release(s, "ground", "landed")
@@ -456,9 +466,8 @@ class FleetCoordinator:
             return False
         if d.action == "land":
             if t.mode != "LAND":
-                ok = s.vehicle.set_mode("LAND")
-                self._release(s, "returning", f"{d.kind}: land now" + ("" if ok else " (LAND REFUSED)"))
                 self._event("failsafe", s.id, d.reason)
+                self._recover(s, "LAND", "returning", f"{d.kind}: land now")
             return True
         if s.state in AIRBORNE_MANAGED:
             self._event("failsafe", s.id, d.reason)
@@ -739,8 +748,70 @@ class FleetCoordinator:
                     + (f" relieving {relieving}" if relieving else ""))
 
     def _rtl(self, s: Slot, reason: str) -> None:
-        ok = s.vehicle.set_mode("RTL")
-        self._release(s, "returning", reason if ok else reason + " (RTL REFUSED: take manual control)")
+        self._recover(s, "RTL", "returning", reason)
+
+    # ── Recovery commands with confirmation (safety review item 4) ──────────
+
+    def _recover(self, s: Slot, mode: str, final: str, reason: str) -> bool:
+        """Start a confirmed recovery: the drone is "recovering" until the
+        telemetry shows the mode, then `final`. Returns whether the first rung
+        was accepted by the autopilot."""
+        if s.state != "recovering":
+            self._release(s, "recovering", reason)
+        return self._try_rung(s, RECOVERY_LADDERS.get(mode, (mode,)), final, reason)
+
+    def _try_rung(self, s: Slot, ladder, final: str, reason: str) -> bool:
+        first = True
+        while ladder:
+            mode = ladder[0]
+            if send_mode(s.vehicle, mode):
+                s.pending = {"mode": mode, "ladder": tuple(ladder), "final": final, "reason": reason,
+                             "sent": True, "deadline": self.now + RECOVERY_CONFIRM_S}
+                s.note = f"{reason}: {mode} requested, waiting for confirmation"
+                try:
+                    t = s.vehicle.telemetry()
+                except Exception:
+                    t = None
+                if t is not None and t.mode in CONFIRMS.get(mode, {mode}):   # already confirmed
+                    s.pending = None
+                    self._release(s, final, f"{reason} ({mode} confirmed: {t.mode})")
+                return first
+            self._event("command_failed", s.id, f"{reason}: autopilot refused {mode}",
+                        mode=mode, outcome="rejected")
+            first = False
+            if len(ladder) == 1:
+                break
+            ladder = ladder[1:]
+        s.pending = {"mode": ladder[0], "ladder": tuple(ladder[-1:]), "final": final, "reason": reason,
+                     "sent": False, "deadline": self.now + RECOVERY_RETRY_S}
+        s.note = f"{reason}: {ladder[0]} REFUSED, retrying; take manual control"
+        return False
+
+    def _recovery_step(self, s: Slot, t) -> None:
+        p = s.pending
+        if not t.armed:
+            s.pending = None
+            self._release(s, "ground", "landed")
+            return
+        if getattr(t, "rc_override", False):
+            s.pending = None
+            self._release(s, "pilot", f"pilot took control during recovery ({t.mode})")
+            return
+        if p is None:               # nothing in flight: start from RTL
+            self._try_rung(s, RECOVERY_LADDERS["RTL"], "returning", "recovering")
+            return
+        if p["sent"] and t.mode in CONFIRMS.get(p["mode"], {p["mode"]}):
+            s.pending = None
+            self._release(s, p["final"], f"{p['reason']} ({p['mode']} confirmed: {t.mode})")
+            return
+        if self.now < p["deadline"]:
+            return
+        if p["sent"]:
+            self._event("command_failed", s.id,
+                        f"{p['reason']}: {p['mode']} accepted but mode still {t.mode} after {RECOVERY_CONFIRM_S:.0f} s",
+                        mode=p["mode"], outcome="timed_out")
+        rest = p["ladder"][1:] or p["ladder"][-1:]
+        self._try_rung(s, rest, p["final"], p["reason"])
 
     def _release(self, s: Slot, state: str, reason: str) -> None:
         """Take a drone off duty and clear the links other drones have to it."""
@@ -752,7 +823,7 @@ class FleetCoordinator:
                 o.relieved_by = None
         s.state, s.since, s.note, s.target = state, self.now, reason, None
         s.relieved_by = None
-        if state in ("ground", "returning", "pilot", "lost"):
+        if state in ("ground", "returning", "pilot", "lost", "recovering"):
             s.sector, s.relieving = None, None
             if s.verify_id is not None and state != "ground":
                 v = self.verifies.get(s.verify_id)

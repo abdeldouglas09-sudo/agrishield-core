@@ -42,11 +42,15 @@ from .failsafe import PILOT_MODES, RECOVERY_MODES  # noqa: F401  (re-exported fo
 from .geo import haversine_m
 from .jsonlog import log_event
 from .payload import Payload
-from .vehicle import Vehicle
+from .vehicle import CommandOutcome, Vehicle
 
 log = logging.getLogger(__name__)
 
 GO_HOME_MODE = "RTL"
+# Safety review item 4: recovery commands must be confirmed by telemetry.
+RECOVERY_CONFIRM_S = 8.0
+RECOVERY_RETRY_S = 5.0
+RECOVERY_MAX_RETRIES = 12
 GOTO_RESEND_S = 2.0
 
 
@@ -608,6 +612,38 @@ class MissionRunner:
                                                      "age_s": round(self._now() - last.seen_at, 1),
                                                      "source": last.source}}
 
+    def _confirmed_recovery(self, m: Mission, mode: str) -> str | None:
+        """Safety review item 4: request `mode` and wait for telemetry to show
+        it; a refused or unconfirmed request escalates to LAND, and LAND is
+        retried while the drone is still armed. Returns the confirmed mode, or
+        None only when the drone is armed and nothing was ever confirmed before
+        the retry budget ran out (the operator must take manual control)."""
+        confirm_s = max(0.5, RECOVERY_CONFIRM_S / self.time_scale)
+        ladder = [mode] + (["LAND"] if mode != "LAND" else [])
+        attempts = 0
+        while not self._stop.is_set():
+            step = ladder[0]
+            out = CommandOutcome.request_mode(self.v, step, timeout_s=confirm_s, poll_s=min(0.1, confirm_s / 5))
+            log_event("decision", "recovery_command", mission=m.id, mode=step, outcome=out.state, detail=out.detail)
+            if out.ok:
+                if step != mode:
+                    self._set_state(m, "returning", f"{mode} لم يُنفَّذ ({out.detail})، تصعيد إلى {step}")
+                return step
+            log.error("mission #%d: %s %s (%s)", m.id, step, out.state, out.detail)
+            t = self.v.telemetry()
+            if not t.armed:
+                return step
+            if t.mode in PILOT_MODES:
+                return t.mode
+            if len(ladder) > 1:
+                ladder = ladder[1:]
+                continue
+            attempts += 1
+            if attempts >= RECOVERY_MAX_RETRIES:
+                return None
+            self._sleep(RECOVERY_RETRY_S)
+        return None
+
     def _go_home(self, m: Mission, final_state: str, reason: str, mode: str = GO_HOME_MODE) -> None:
         t = self.v.telemetry()
         if not t.armed:
@@ -622,11 +658,12 @@ class MissionRunner:
         # Never turn a LAND into an RTL, and don't re-command a recovery already under way.
         if t.mode == "LAND" or (t.mode in RECOVERY_MODES and mode != "LAND"):
             mode = t.mode
-        elif not self.v.set_mode(mode):
-            log.error("mission #%d: %s refused by autopilot!", m.id, mode)
-            m.ended_at = time.time()
-            self._set_state(m, "failed", f"الطيار الآلي رفض {mode}، تحكم يدوياً فوراً")
-            return
+        else:
+            mode = self._confirmed_recovery(m, mode)
+            if mode is None:
+                m.ended_at = time.time()
+                self._set_state(m, "failed", "الطيار الآلي رفض RTL و LAND، تحكم يدوياً فوراً")
+                return
         deadline = time.monotonic() + 900 / self.time_scale
         while self.v.telemetry().armed and time.monotonic() < deadline and not self._stop.is_set():
             if self.v.telemetry().mode in PILOT_MODES:
