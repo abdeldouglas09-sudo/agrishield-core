@@ -374,7 +374,8 @@ def test_unknown_heading_is_not_a_location():
 
 
 def test_point_at_or_above_the_horizon_is_not_a_location():
-    est = project_to_ground(**_fixed_cam(heading_deg=0), u=0.5, v=0.4)
+    # tilt 10 deg, vfov 50 deg: the horizon is at v ~= 0.31; v = 0.25 is above it.
+    est = project_to_ground(**_fixed_cam(heading_deg=0), u=0.5, v=0.25)
     assert not est.valid and "horizon" in est.reason
 
 
@@ -392,8 +393,11 @@ def _pipeline(tmp_path, cam: CameraConfig, monkeypatch=None):
     cfg = AppConfig(cameras=[cam], drone=DroneConfig(type="sim", takeoff_alt_m=15),
                     safety=SafetyConfig(home_lat=HOME[0], home_lon=HOME[1], cooldown_s=0))
     cfg.storage.data_dir = str(tmp_path)
+    from agrishield.app import CameraPipeline
+
     shield = AgriShield(cfg, vehicle=SimVehicle(*HOME), time_scale=20)
-    return shield, shield.pipelines[0]
+    # Disabled cameras get no running pipeline; build one directly (never started).
+    return shield, CameraPipeline(shield, cam, lambda: None)
 
 
 class _Det:

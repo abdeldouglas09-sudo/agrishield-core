@@ -89,6 +89,11 @@ class CameraConfig:
     # projection needs a fixed view, so a moving camera sends the drone to the
     # camera itself and the size check is skipped.
     fixed_orientation: bool = True
+    # Safety review item 5: date (or note) of the last survey of this fixed
+    # camera's lat/lon, height, heading and tilt. In production an
+    # uncalibrated fixed camera is detection-only: it alerts but never gives
+    # the drone or the brain a ground position.
+    calibrated_at: str = ""
     # "rgb" (normal / IR-night security camera such as Tapo C500) or "thermal"
     # (a real thermal core: sees body heat, see thermal.py).
     kind: str = "rgb"
