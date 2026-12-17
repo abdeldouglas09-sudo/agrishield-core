@@ -57,6 +57,9 @@ class FakeAutopilot:
             self.conn.setup_signing(signing_key, sign_outgoing=True)
         self.sysid = sysid
         self.silent = False
+        # Like ArduPilot right after boot (seen in SITL): refuse this many arm
+        # requests with "PreArm: Need Position Estimate" before accepting.
+        self.arm_refusals = 0
         self.mission: list = []          # MISSION_ITEM_INT messages received, by seq
         self._mission_expected = 0
         self.battery_temp_c = 41.5
@@ -151,7 +154,11 @@ class FakeAutopilot:
                         self.target = None
                     self._ack(c)
                 elif c == m.MAV_CMD_COMPONENT_ARM_DISARM:
-                    if msg.param1 == 1:
+                    if msg.param1 == 1 and self.arm_refusals > 0:
+                        self.arm_refusals -= 1
+                        self.conn.mav.statustext_send(m.MAV_SEVERITY_CRITICAL, b"PreArm: Need Position Estimate")
+                        self._ack(c, m.MAV_RESULT_FAILED)
+                    elif msg.param1 == 1:
                         self.armed = True
                         self._ack(c)
                     elif self.alt > 0.5 and int(msg.param2) != 21196:

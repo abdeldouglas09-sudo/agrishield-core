@@ -58,6 +58,15 @@ MODE_CREDIT_S = 8.0
 # Serial / TCP link with no bytes for this long is closed and reopened.
 STALE_LINK_S = 10.0
 ARM_FORCE_MAGIC = 21196
+# After power-up (and in SITL) ArduPilot refuses to arm for a while with
+# "PreArm: Need Position Estimate" / "gyros still settling" until the EKF has
+# converged. Found in the first SITL run: arming 10 s after the first GPS fix
+# was refused. Keep retrying a refused arm this long before giving up; a
+# persistent pre-arm failure (bad calibration, no RC) still fails after it.
+ARM_RETRY_S = 45.0
+ARM_RETRY_EVERY_S = 2.0
+PREARM_CHECK_BIT = 0x10000000   # MAV_SYS_STATUS_PREARM_CHECK
+MAX_SEQ_GAP = 40   # sequence gaps bigger than this are not counted as lost packets (see _count_seq)
 INT16_MAX = 32767
 
 
@@ -112,6 +121,13 @@ class MavlinkVehicle(Vehicle):
         self._home_refresh_at: float | None = None   # re-read home after arming (ArduPilot resets it then)
         self._requested_mode: tuple[str, float] | None = None
         self._reconnects = 0
+        # Our own packet-loss count (link_health). pymavlink's mav_loss adds up
+        # every sequence gap, so a stream that mixes sequence counters (SITL
+        # through MAVProxy, a GCS forwarding packets) showed 99 % "loss" on a
+        # perfect link and raised link_degraded. Found in the first SITL run.
+        self._rx_count = 0
+        self._rx_lost = 0
+        self._rx_seq: dict[tuple[int, int], int] = {}
         self._other_systems: set[int] = set()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -147,8 +163,8 @@ class MavlinkVehicle(Vehicle):
     def link_health(self) -> dict:
         t = self.telemetry()
         m = self.master
-        received = getattr(m, "mav_count", 0) if m else 0
-        lost = getattr(m, "mav_loss", 0) if m else 0
+        received = self._rx_count
+        lost = self._rx_lost
         total = received + lost
         return {
             "transport": self.connection,
@@ -185,14 +201,23 @@ class MavlinkVehicle(Vehicle):
             return False
         return self._wait(lambda t: t.mode == mode, 5.0)
 
-    def arm(self) -> bool:
+    def arm(self, retry_s: float | None = None) -> bool:
         if self.telemetry().armed:
             return True
-        result = self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
-        if result not in (None, mavlink.MAV_RESULT_ACCEPTED, mavlink.MAV_RESULT_IN_PROGRESS):
-            log.error("arming rejected by autopilot (result %s): check pre-arm messages", result)
-            return False
-        return self._wait(lambda t: t.armed, 10.0)
+        retry_s = ARM_RETRY_S if retry_s is None else retry_s
+        deadline = time.monotonic() + retry_s
+        while True:
+            result = self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
+            if result in (None, mavlink.MAV_RESULT_ACCEPTED, mavlink.MAV_RESULT_IN_PROGRESS):
+                return self._wait(lambda t: t.armed, 10.0)
+            why = self.telemetry().last_message
+            transient = result in (mavlink.MAV_RESULT_FAILED, mavlink.MAV_RESULT_TEMPORARILY_REJECTED)
+            if not transient or time.monotonic() + ARM_RETRY_EVERY_S > deadline or self._stop.is_set():
+                log.error("arming rejected by autopilot (result %s): %s", result, why or "check pre-arm messages")
+                return False
+            log.info("arming refused (%s), autopilot still getting ready; retrying", why or result)
+            if self._stop.wait(ARM_RETRY_EVERY_S):
+                return False
 
     def disarm(self, force: bool = False) -> bool:
         if not self.telemetry().armed:
@@ -494,11 +519,27 @@ class MavlinkVehicle(Vehicle):
             except Exception:
                 log.exception("error handling %s", msg.get_type())
 
+    def _count_seq(self, src: int, comp: int, seq: int) -> None:
+        self._rx_count += 1
+        key = (src, comp)
+        last = self._rx_seq.get(key)
+        self._rx_seq[key] = seq
+        if last is None:
+            return
+        gap = (seq - last - 1) % 256
+        # A real radio fade loses a short burst; a jump of more than MAX_SEQ_GAP
+        # is a reordered / merged stream (or a long dropout, which the heartbeat
+        # timeout already reports), not that many lost packets.
+        if gap <= MAX_SEQ_GAP:
+            self._rx_lost += gap
+
     def _handle(self, msg, now: float) -> None:
         mtype = msg.get_type()
         if mtype == "BAD_DATA":
             return
         src = msg.get_srcSystem()
+        if src == self._target_system or (self._target_system is None and src != self.source_system):
+            self._count_seq(src, msg.get_srcComponent(), msg.get_seq())
         if mtype == "HEARTBEAT":
             if msg.type == mavlink.MAV_TYPE_GCS or msg.autopilot == mavlink.MAV_AUTOPILOT_INVALID:
                 return  # another ground station, or a companion component
@@ -567,6 +608,8 @@ class MavlinkVehicle(Vehicle):
             elif mtype == "VFR_HUD":
                 t.groundspeed_ms = float(msg.groundspeed)
             elif mtype == "SYS_STATUS":
+                if msg.onboard_control_sensors_present & PREARM_CHECK_BIT:
+                    t.ready_to_arm = bool(msg.onboard_control_sensors_health & PREARM_CHECK_BIT)
                 if msg.battery_remaining >= 0:
                     t.battery_pct = float(msg.battery_remaining)
                 if msg.voltage_battery not in (0, 65535):

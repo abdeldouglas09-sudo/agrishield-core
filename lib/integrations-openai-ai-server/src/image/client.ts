@@ -1,18 +1,10 @@
 import fs from "node:fs";
-import OpenAI, { toFile } from "openai";
+import { toFile } from "openai";
 import { Buffer } from "node:buffer";
 
-const apiKey = process.env.AI_INTEGRATIONS_OPENAI_API_KEY || process.env.OPENAI_API_KEY;
-const baseURL = process.env.AI_INTEGRATIONS_OPENAI_BASE_URL;
-
-if (!apiKey) {
-  throw new Error("OPENAI_API_KEY must be set.");
-}
-
-export const openai = new OpenAI({
-  apiKey,
-  ...(baseURL ? { baseURL } : {}),
-});
+// Shared lazy client: importing this module must not crash a server without a key.
+import { openai } from "../client";
+export { openai };
 
 export async function generateImageBuffer(
   prompt: string,

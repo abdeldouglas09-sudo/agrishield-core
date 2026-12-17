@@ -379,7 +379,9 @@ class MissionRunner:
                 raise _Abort("failed", "الطيار الآلي رفض وضع GUIDED", go_home=airborne)
             if not airborne:
                 if not self.v.arm():
-                    raise _Abort("failed", "رُفض التسليح (Arm): راجع رسائل pre-arm", go_home=False)
+                    why = self.v.telemetry().last_message
+                    raise _Abort("failed", "رُفض التسليح (Arm): راجع رسائل pre-arm"
+                                 + (f" ({why})" if why else ""), go_home=False)
                 if not self.v.takeoff(alt):
                     raise _Abort("failed", "رُفض الإقلاع", go_home=True)
                 deadline = time.monotonic() + 90 / self.time_scale

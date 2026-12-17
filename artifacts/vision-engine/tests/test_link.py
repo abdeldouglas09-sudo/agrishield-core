@@ -213,3 +213,40 @@ def test_signing_key_formats():
     hex_key = "00" * 31 + "ff"
     assert signing_key(hex_key) == bytes(31) + b"\xff"
     assert len(signing_key("passphrase")) == 32
+
+
+def test_arm_retries_while_autopilot_is_still_getting_ready(link, monkeypatch):
+    # First ArduPilot SITL run: arming right after the first GPS fix was refused
+    # with "PreArm: Need Position Estimate" (EKF not converged) and the mission failed.
+    import agrishield.vehicle_mavlink as vm
+
+    monkeypatch.setattr(vm, "ARM_RETRY_EVERY_S", 0.2)
+    v, ap = link()
+    ap.arm_refusals = 2
+    assert v.arm(retry_s=5.0)
+    assert v.telemetry().armed and ap.arm_refusals == 0
+
+
+def test_arm_gives_up_on_a_persistent_prearm_failure(link, monkeypatch):
+    import agrishield.vehicle_mavlink as vm
+
+    monkeypatch.setattr(vm, "ARM_RETRY_EVERY_S", 0.2)
+    v, ap = link()
+    ap.arm_refusals = 1000
+    t0 = time.monotonic()
+    assert not v.arm(retry_s=1.0)
+    assert time.monotonic() - t0 < 5.0 and not v.telemetry().armed
+    assert wait_for(lambda: "Need Position Estimate" in v.telemetry().last_message)
+
+
+def test_packet_loss_counts_real_gaps_not_merged_streams():
+    # SITL through MAVProxy: pymavlink's mav_loss reported 99 % loss on a clean link.
+    v = MavlinkVehicle("udpin:127.0.0.1:1")
+    for seq in range(0, 50):            # clean
+        v._count_seq(1, 1, seq)
+    for seq in (50, 51, 55, 56):        # 3 packets really lost (52-54)
+        v._count_seq(1, 1, seq)
+    for seq in (200, 57, 180, 58):      # merged / reordered stream: big jumps are not losses
+        v._count_seq(1, 1, seq)
+    h = v.link_health()
+    assert h["packets_received"] == 58 and h["packets_lost"] == 3 and h["loss_pct"] < 6

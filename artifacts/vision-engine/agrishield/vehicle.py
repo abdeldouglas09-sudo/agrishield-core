@@ -35,6 +35,9 @@ class Telemetry:
     battery_temp_c: float | None = None
     wind_speed_ms: float | None = None
     wind_dir_deg: float | None = None  # direction the wind blows FROM, 0 = north
+    # ArduPilot's own pre-arm verdict (SYS_STATUS MAV_SYS_STATUS_PREARM_CHECK);
+    # None when the autopilot does not report it (simulator, old firmware).
+    ready_to_arm: bool | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
