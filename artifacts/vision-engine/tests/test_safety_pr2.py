@@ -136,7 +136,7 @@ def test_engine_restart_with_the_drone_airborne_holds_and_alerts():
     v._t.armed, v._t.mode, v._t.rel_alt_m = True, "GUIDED", 30.0   # left flying by a crashed engine
     events = []
     mon = failsafe.FailsafeMonitor(v, SafetyConfig(home_lat=HOME[0], home_lon=HOME[1]), 10.0,
-                                   on_event=events.append, mission_active=lambda: False)
+                                   on_event=events.append, mission_active=lambda: False, startup_check=True)
     mon.evaluate()
     assert any(e.kind == "engine_restart" for e in events)
     assert v.telemetry().mode in ("BRAKE", "LOITER")

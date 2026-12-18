@@ -469,6 +469,12 @@ class AppConfig:
             fc = load_fleet_config(self.fleet)
         except (FleetConfigError, TypeError) as exc:
             raise ConfigError(str(exc)) from None
+        if fc.enabled and max(len(fc.drones), 0 if fc.drones else fc.max_drones) <= 1:
+            # Safety review item 7 / decision 2 (Abdel, 2026-12-17): v1 is one
+            # standalone drone. A fleet of one would skip the standalone safety
+            # stack (mission runner, failsafe monitor, tactical brain).
+            raise ConfigError("fleet.enabled with one drone is refused in v1: the single drone runs standalone "
+                              "(set fleet.enabled: false and use the drone: section)")
         return fc if fc.enabled else None
 
 
