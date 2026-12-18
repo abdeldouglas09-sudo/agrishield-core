@@ -11,8 +11,11 @@ import {
   toDashboardModel,
   trackingModeFor,
   type EngineCommand,
+  type EngineDroneStatus,
   type FleetCommand,
 } from "../lib/flight-engine";
+import { scrubText } from "../lib/credentials";
+import { confirmModes, watchOutcome } from "../lib/command-outcome";
 import { logger } from "../lib/logger";
 import { randomUUID } from "crypto";
 import { EMERGENCY_REAUTH_MS, FORCE_DISARM_PHRASE, actorFor } from "../lib/auth";
@@ -25,6 +28,9 @@ import { siteId } from "../lib/runtime-env";
 // and only recorded here; nothing in this server flies the drone.
 
 const router = Router();
+
+/** How long a command waits for telemetry to confirm it (item 10). */
+const COMMAND_CONFIRM_MS = Number(process.env["AGRISHIELD_COMMAND_CONFIRM_MS"] ?? 12_000);
 
 /** Dashboard command → engine command. Legacy names are kept for old clients. */
 const ENGINE_COMMANDS: Record<string, EngineCommand> = {
@@ -60,6 +66,26 @@ async function ensureDroneStatus() {
   return existing[0];
 }
 
+// Safety review item 10: telemetry is labelled with how old it is and where
+// it comes from, so cached or frozen values are never shown as live. Limits
+// match the engine's safety.max_*_age_s defaults (item 3).
+const AGE_LIMITS_S = { position: 3, battery: 5, gps: 3, poll: 5 };
+let lastOrigin: string = "unknown";
+
+type Origin = "simulation" | "sitl" | "real" | "none" | "unknown";
+function originOf(s: EngineDroneStatus | null | undefined): Origin {
+  if (!s) return "unknown";
+  const o = s.data_origin;
+  if (o === "simulation" || o === "sitl" || o === "real" || o === "none") return o;
+  if (s.type === "sim") return "simulation";
+  if (s.type === "off") return "none";
+  return "unknown";   // an older engine that does not say whether MAVLink is SITL or a real drone
+}
+
+function round1(x: number | null | undefined): number | null {
+  return typeof x === "number" && Number.isFinite(x) ? Math.round(x * 10) / 10 : null;
+}
+
 router.get("/status", async (_req, res) => {
   const status = await ensureDroneStatus();
   const engine = simController.engine;
@@ -68,8 +94,23 @@ router.get("/status", async (_req, res) => {
   if (engine.reachable && t) {
     // Live state straight from the engine (the DB row lags by up to 2 s).
     const mission = s.missions?.mission ?? null;
+    const origin = originOf(s);
+    lastOrigin = origin;
+    const ageS = round1(((Date.now() - (engine.lastOkAt ?? Date.now())) / 1000));
+    const fieldAges = {
+      positionS: round1(t.position_age_s), batteryS: round1(t.battery_age_s), gpsS: round1(t.gps_age_s),
+      heartbeatS: round1(t.heartbeat_age_s),
+    };
+    const over = (v: number | null, lim: number) => v !== null && v > lim;
+    const stale = !t.connected || over(ageS, AGE_LIMITS_S.poll) || over(fieldAges.positionS, AGE_LIMITS_S.position)
+      || over(fieldAges.batteryS, AGE_LIMITS_S.battery) || over(fieldAges.gpsS, AGE_LIMITS_S.gps);
     res.json({
       ...status,
+      cached: false,
+      stale,
+      ageS,
+      origin,
+      fieldAges,
       isConnected: Boolean(t.connected),
       isTracking: mission != null,
       trackingMode: trackingModeFor(t.mode, mission?.state ?? null),
@@ -83,7 +124,18 @@ router.get("/status", async (_req, res) => {
     });
     return;
   }
-  res.json({ ...status, isConnected: false });
+  // Engine down (or no drone): these are the last values written to the
+  // database. They are marked cached and stale with their age, never as live.
+  const since = engine.lastOkAt ?? (status.lastUpdated ? new Date(status.lastUpdated).getTime() : null);
+  res.json({
+    ...status,
+    isConnected: false,
+    cached: true,
+    stale: true,
+    ageS: since === null ? null : round1((Date.now() - since) / 1000),
+    origin: engine.reachable ? originOf(s) : lastOrigin,
+    fieldAges: { positionS: null, batteryS: null, gpsS: null, heartbeatS: null },
+  });
 });
 
 /** Full flight-engine view: link health, flight mode, pilot override, mission, failsafe. */
@@ -96,6 +148,11 @@ router.get("/link", (_req, res) => {
     engineUrl: engine.baseUrl,
     engineError: engine.reachable ? null : engine.lastError,
     droneType: engine.reachable ? (s?.type ?? null) : null,
+    dataOrigin: engine.reachable ? originOf(s) : lastOrigin,
+    controller: engine.reachable ? (s?.controller ?? (s?.enabled ? "standalone" : "off")) : null,
+    positionAgeS: t?.position_age_s ?? null,
+    batteryAgeS: t?.battery_age_s ?? null,
+    gpsAgeS: t?.gps_age_s ?? null,
     connected: Boolean(t?.connected),
     armed: t?.armed ?? null,
     mode: t?.mode ?? null,
@@ -207,16 +264,17 @@ router.post("/commands", async (req, res) => {
   const [command] = await db
     .insert(droneCommandsTable)
     .values({
-      command: body.command, parameters: body.parameters ?? null, status: "pending",
+      command: body.command, parameters: body.parameters ?? null, status: "requested",
       operator: op.username, role: op.role, siteId: siteId(), commandId,
       expiresAt: new Date(Date.now() + DEFAULT_TTL_MS),
     })
     .returning();
 
   const fail = async (status: number, error: string) => {
+    // Item 10: "rejected" = the engine / autopilot refused it; "failed" = no answer.
     const [row] = await db
       .update(droneCommandsTable)
-      .set({ status: "failed", outcome: error })
+      .set({ status: status === 409 || status === 400 || status === 403 ? "rejected" : "failed", outcome: scrubText(error) })
       .where(eq(droneCommandsTable.id, command.id))
       .returning();
     res.status(status).json({ error, command: row });
@@ -239,11 +297,29 @@ router.post("/commands", async (req, res) => {
   }
   const [row] = await db
     .update(droneCommandsTable)
-    .set({ status: "executed", outcome: "accepted by flight engine" })
+    .set({ status: "acknowledged", outcome: "accepted by the flight engine, waiting for telemetry to confirm" })
     .where(eq(droneCommandsTable.id, command.id))
     .returning();
   void simController.engine.poll();
   res.json(row);
+  // Item 10: confirmed only when telemetry shows it (mode or disarm), else timed_out.
+  if (confirmModes(engineCmd) || engineCmd === "disarm" || engineCmd === "force_disarm") {
+    void (async () => {
+      const engine = simController.engine;
+      const result = await watchOutcome(engineCmd, () => (engine.reachable ? engine.lastStatus?.telemetry ?? null : null),
+        { timeoutMs: COMMAND_CONFIRM_MS });
+      const t = engine.lastStatus?.telemetry;
+      const outcome = result === "confirmed"
+        ? `confirmed by telemetry (mode ${t?.mode ?? "?"}, armed ${t?.armed ?? "?"})`
+        : `not confirmed within ${COMMAND_CONFIRM_MS / 1000} s (mode ${t?.mode ?? "unknown"}): check the drone`;
+      try {
+        await db.update(droneCommandsTable).set({ status: result, outcome }).where(eq(droneCommandsTable.id, command.id));
+        simController.broadcaster.broadcast("command_ack", { id: command.id, status: result, outcome });
+      } catch (err) {
+        logger.error({ err, commandId }, "Could not record the command outcome");
+      }
+    })();
+  }
 });
 
 // ─── Fleet (up to 4 drones, run by the Python engine) ─────────────────────────
@@ -283,13 +359,13 @@ router.post("/fleet/command", async (req, res) => {
   };
   try {
     const out = await simController.engine.fleetCommand(command, actorFor(op), drone, commandId);
-    await audit("executed", out.message ?? "accepted by flight engine");
+    await audit("acknowledged", out.message ?? "accepted by flight engine");
     void simController.engine.poll();
     res.json(out);
   } catch (err) {
     const status = err instanceof FlightEngineError ? (err.status === 409 ? 409 : 502) : 502;
     const msg = err instanceof Error ? err.message : String(err);
-    await audit("failed", msg);
+    await audit(status === 409 ? "rejected" : "failed", scrubText(msg));
     logger.warn({ command, drone, user: op.username, err: msg }, "Fleet command failed");
     res.status(status).json({ error: msg });
   }

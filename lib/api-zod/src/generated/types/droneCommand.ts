@@ -12,6 +12,11 @@ export interface DroneCommand {
   command: string;
   /** @nullable */
   parameters?: string | null;
+  /** requested (sent to the engine), acknowledged (engine accepted it), confirmed (telemetry shows it), rejected (engine or autopilot refused), timed_out (accepted but never confirmed), failed (no answer). pending / executed are legacy values on old rows. */
   status: DroneCommandStatus;
+  /** @nullable */
+  outcome?: string | null;
+  /** @nullable */
+  operator?: string | null;
   createdAt: Date;
 }

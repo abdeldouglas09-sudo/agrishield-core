@@ -5,7 +5,9 @@
  * Wild Hog Tracker API
  * OpenAPI spec version: 0.1.0
  */
+import type { DroneStatusOrigin } from './droneStatusOrigin';
 import type { DroneStatusTrackingMode } from './droneStatusTrackingMode';
+import type { TelemetryAges } from './telemetryAges';
 
 export interface DroneStatus {
   id: number;
@@ -25,4 +27,15 @@ export interface DroneStatus {
   /** @nullable */
   heading?: number | null;
   lastUpdated: Date;
+  /** True when the engine is unreachable and these are the last values stored in the database. */
+  cached?: boolean;
+  /** True when cached, disconnected, or any stream is older than its limit. */
+  stale?: boolean;
+  /**
+     * Seconds since the values were live.
+     * @nullable
+     */
+  ageS?: number | null;
+  origin?: DroneStatusOrigin;
+  fieldAges?: TelemetryAges;
 }

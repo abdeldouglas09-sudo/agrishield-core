@@ -118,7 +118,17 @@ export const GetDroneStatusResponse = zod.object({
   "batteryLevel": zod.number().nullish(),
   "speed": zod.number().nullish(),
   "heading": zod.number().nullish(),
-  "lastUpdated": zod.coerce.date()
+  "lastUpdated": zod.coerce.date(),
+  "cached": zod.boolean().optional().describe('True when the engine is unreachable and these are the last values stored in the database.'),
+  "stale": zod.boolean().optional().describe('True when cached, disconnected, or any stream is older than its limit.'),
+  "ageS": zod.number().nullish().describe('Seconds since the values were live.'),
+  "origin": zod.enum(['simulation', 'sitl', 'real', 'none', 'unknown']).optional(),
+  "fieldAges": zod.object({
+  "positionS": zod.number().nullish(),
+  "batteryS": zod.number().nullish(),
+  "gpsS": zod.number().nullish(),
+  "heartbeatS": zod.number().nullish()
+}).optional()
 })
 
 
@@ -130,6 +140,11 @@ export const GetDroneLinkResponse = zod.object({
   "engineUrl": zod.string(),
   "engineError": zod.string().nullish(),
   "droneType": zod.string().nullish(),
+  "dataOrigin": zod.enum(['simulation', 'sitl', 'real', 'none', 'unknown']).optional(),
+  "controller": zod.string().nullish().describe('standalone | fleet | off (who flies the drone in the engine)'),
+  "positionAgeS": zod.number().nullish(),
+  "batteryAgeS": zod.number().nullish(),
+  "gpsAgeS": zod.number().nullish(),
   "connected": zod.boolean(),
   "armed": zod.boolean().nullish(),
   "mode": zod.string().nullish(),
@@ -268,7 +283,9 @@ export const SendDroneCommandResponse = zod.object({
   "id": zod.number(),
   "command": zod.string(),
   "parameters": zod.string().nullish(),
-  "status": zod.enum(['pending', 'acknowledged', 'executed', 'failed']),
+  "status": zod.enum(['pending', 'requested', 'acknowledged', 'confirmed', 'rejected', 'timed_out', 'executed', 'failed']).describe('requested (sent to the engine), acknowledged (engine accepted it), confirmed (telemetry shows it), rejected (engine or autopilot refused), timed_out (accepted but never confirmed), failed (no answer). pending \/ executed are legacy values on old rows.'),
+  "outcome": zod.string().nullish(),
+  "operator": zod.string().nullish(),
   "createdAt": zod.coerce.date()
 })
 
@@ -280,7 +297,9 @@ export const ListDroneCommandsResponseItem = zod.object({
   "id": zod.number(),
   "command": zod.string(),
   "parameters": zod.string().nullish(),
-  "status": zod.enum(['pending', 'acknowledged', 'executed', 'failed']),
+  "status": zod.enum(['pending', 'requested', 'acknowledged', 'confirmed', 'rejected', 'timed_out', 'executed', 'failed']).describe('requested (sent to the engine), acknowledged (engine accepted it), confirmed (telemetry shows it), rejected (engine or autopilot refused), timed_out (accepted but never confirmed), failed (no answer). pending \/ executed are legacy values on old rows.'),
+  "outcome": zod.string().nullish(),
+  "operator": zod.string().nullish(),
   "createdAt": zod.coerce.date()
 })
 export const ListDroneCommandsResponse = zod.array(ListDroneCommandsResponseItem)
@@ -326,6 +345,8 @@ export const ListCamerasResponseItem = zod.object({
   "lastSnapshotBase64": zod.string().nullish(),
   "visionEnabled": zod.boolean().describe('When true the YOLO vision engine continuously processes this feed'),
   "visionEnabledAt": zod.coerce.date().nullish(),
+  "hasCredentials": zod.boolean().optional().describe('A user name \/ password is stored for this stream (never returned).'),
+  "streamUrlRedacted": zod.string().optional().describe('The stream URL with any password replaced by \*\*\*. streamUrl carries the same value.'),
   "createdAt": zod.coerce.date()
 })
 export const ListCamerasResponse = zod.array(ListCamerasResponseItem)
@@ -368,6 +389,8 @@ export const GetCameraResponse = zod.object({
   "lastSnapshotBase64": zod.string().nullish(),
   "visionEnabled": zod.boolean().describe('When true the YOLO vision engine continuously processes this feed'),
   "visionEnabledAt": zod.coerce.date().nullish(),
+  "hasCredentials": zod.boolean().optional().describe('A user name \/ password is stored for this stream (never returned).'),
+  "streamUrlRedacted": zod.string().optional().describe('The stream URL with any password replaced by \*\*\*. streamUrl carries the same value.'),
   "createdAt": zod.coerce.date()
 })
 
@@ -405,6 +428,8 @@ export const UpdateCameraResponse = zod.object({
   "lastSnapshotBase64": zod.string().nullish(),
   "visionEnabled": zod.boolean().describe('When true the YOLO vision engine continuously processes this feed'),
   "visionEnabledAt": zod.coerce.date().nullish(),
+  "hasCredentials": zod.boolean().optional().describe('A user name \/ password is stored for this stream (never returned).'),
+  "streamUrlRedacted": zod.string().optional().describe('The stream URL with any password replaced by \*\*\*. streamUrl carries the same value.'),
   "createdAt": zod.coerce.date()
 })
 

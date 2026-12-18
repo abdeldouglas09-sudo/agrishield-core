@@ -29,5 +29,9 @@ export interface Camera {
   visionEnabled: boolean;
   /** @nullable */
   visionEnabledAt?: Date | null;
+  /** A user name / password is stored for this stream (never returned). */
+  hasCredentials?: boolean;
+  /** The stream URL with any password replaced by ***. streamUrl carries the same value. */
+  streamUrlRedacted?: string;
   createdAt: Date;
 }

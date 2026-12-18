@@ -7,6 +7,7 @@ import { requestDispatch } from "../lib/dispatch-service";
 import { scheduleStatsBroadcast } from "../lib/live-updates";
 import { simController } from "../lib/sim-controller";
 import { logger } from "../lib/logger";
+import { openUrl } from "../lib/credentials";
 
 // ─── Internal routes for the Python vision engine ─────────────────────────────
 // Mounted at /api/internal/vision. Every request must carry the shared token.
@@ -27,7 +28,7 @@ router.get("/sources", async (_req, res) => {
       cameraId: c.id,
       name: c.name,
       streamType: c.streamType,
-      streamUrl: c.streamUrl,
+      streamUrl: openUrl(c.streamUrl),   // sealed at rest (item 10); the engine needs the real URL
       latitude: c.latitude,
       longitude: c.longitude,
       locationLabel: c.locationLabel,

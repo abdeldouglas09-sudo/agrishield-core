@@ -705,6 +705,12 @@ components:
         visionEnabledAt:
           type: ["string", "null"]
           format: date-time
+        hasCredentials:
+          type: boolean
+          description: A user name / password is stored for this stream (never returned).
+        streamUrlRedacted:
+          type: string
+          description: The stream URL with any password replaced by ***. streamUrl carries the same value.
         createdAt:
           type: string
           format: date-time
@@ -854,12 +860,38 @@ components:
         lastUpdated:
           type: string
           format: date-time
+        cached:
+          type: boolean
+          description: True when the engine is unreachable and these are the last values stored in the database.
+        stale:
+          type: boolean
+          description: True when cached, disconnected, or any stream is older than its limit.
+        ageS:
+          type: ["number", "null"]
+          description: Seconds since the values were live.
+        origin:
+          type: string
+          enum: [simulation, sitl, real, none, unknown]
+        fieldAges:
+          $ref: "#/components/schemas/TelemetryAges"
       required:
         - id
         - isConnected
         - isTracking
         - trackingMode
         - lastUpdated
+
+    TelemetryAges:
+      type: object
+      properties:
+        positionS:
+          type: ["number", "null"]
+        batteryS:
+          type: ["number", "null"]
+        gpsS:
+          type: ["number", "null"]
+        heartbeatS:
+          type: ["number", "null"]
 
     AiExplanation:
       type: object
@@ -1089,6 +1121,18 @@ components:
           type: ["string", "null"]
         droneType:
           type: ["string", "null"]
+        dataOrigin:
+          type: string
+          enum: [simulation, sitl, real, none, unknown]
+        controller:
+          type: ["string", "null"]
+          description: standalone | fleet | off (who flies the drone in the engine)
+        positionAgeS:
+          type: ["number", "null"]
+        batteryAgeS:
+          type: ["number", "null"]
+        gpsAgeS:
+          type: ["number", "null"]
         connected:
           type: boolean
         armed:
@@ -1163,7 +1207,16 @@ components:
           type: ["string", "null"]
         status:
           type: string
-          enum: [pending, acknowledged, executed, failed]
+          description: >-
+            requested (sent to the engine), acknowledged (engine accepted it),
+            confirmed (telemetry shows it), rejected (engine or autopilot refused),
+            timed_out (accepted but never confirmed), failed (no answer).
+            pending / executed are legacy values on old rows.
+          enum: [pending, requested, acknowledged, confirmed, rejected, timed_out, executed, failed]
+        outcome:
+          type: ["string", "null"]
+        operator:
+          type: ["string", "null"]
         createdAt:
           type: string
           format: date-time

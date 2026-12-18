@@ -40,12 +40,35 @@ FREEZE_TIMEOUT_S = 20.0
 
 log = logging.getLogger(__name__)
 
-_CRED_RE = re.compile(r"(://)([^:/@]+):([^@]+)@")
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
 
 
 def redact(url: str) -> str:
-    """Hide the password in a camera URL for logs and the dashboard."""
-    return _CRED_RE.sub(r"\1\2:***@", url)
+    """Hide the password in a camera URL (or in every URL inside a message)
+    for logs and the dashboard.
+
+    Safety review item 10: the old regex stopped at the first "@", so a
+    password such as "p@ss:w0rd" left "ss:w0rd" visible. The user info is
+    everything before the LAST "@" of the authority (RFC 3986), and it is
+    replaced whole: user:*** (or *** when there is no user name)."""
+    return _URL_RE.sub(lambda m: _redact_one(m.group(0)), url)
+
+
+def _redact_one(url: str) -> str:
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url
+    end = len(rest)
+    for ch in "/?#":
+        i = rest.find(ch)
+        if i != -1:
+            end = min(end, i)
+    authority, tail = rest[:end], rest[end:]
+    if "@" not in authority:
+        return url
+    userinfo, host = authority.rsplit("@", 1)
+    user = userinfo.split(":", 1)[0] if ":" in userinfo else ""
+    return f"{scheme}://{user + ':' if user else ''}***@{host}{tail}"
 
 
 @dataclass

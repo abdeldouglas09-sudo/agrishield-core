@@ -6,10 +6,26 @@ import { randomBytes } from "crypto";
 import { rmSync, existsSync } from "fs";
 import type { Camera } from "@workspace/db";
 import { grabVisionFrame } from "./vision-engine";
+import { openUrl, scrubText } from "./credentials";
 
 const execFileAsync = promisify(execFile);
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/** fetch() refuses URLs with user info: send it as HTTP Basic auth instead. */
+function withBasicAuth(url: string): { href: string; headers: Record<string, string> } {
+  try {
+    const u = new URL(url);
+    if (!u.username && !u.password) return { href: url, headers: {} };
+    const user = decodeURIComponent(u.username);
+    const pass = decodeURIComponent(u.password);
+    u.username = "";
+    u.password = "";
+    return { href: u.toString(), headers: { authorization: `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}` } };
+  } catch {
+    return { href: url, headers: {} };
+  }
+}
 
 function tempPath(ext: string): string {
   return join(tmpdir(), `cam_${randomBytes(8).toString("hex")}.${ext}`);
@@ -33,8 +49,9 @@ async function fetchHttpFrame(url: string): Promise<Buffer> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const resp = await fetch(url, { signal: controller.signal });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} from ${url}`);
+    const { href, headers } = withBasicAuth(url);
+    const resp = await fetch(href, { signal: controller.signal, headers });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} from ${href}`);
     const buf = Buffer.from(await resp.arrayBuffer());
     return buf;
   } finally {
@@ -72,8 +89,9 @@ async function captureMjpegFrame(url: string): Promise<Buffer> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const resp = await fetch(url, { signal: controller.signal });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} from ${url}`);
+    const { href, headers } = withBasicAuth(url);
+    const resp = await fetch(href, { signal: controller.signal, headers });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} from ${href}`);
     const reader = resp.body?.getReader();
     if (!reader) throw new Error("No response body");
 
@@ -121,7 +139,16 @@ export interface CaptureResult {
   source: string;
 }
 
-export async function captureFrame(camera: Camera): Promise<CaptureResult> {
+export async function captureFrame(stored: Camera): Promise<CaptureResult> {
+  // Safety review item 10: the stored URL may be sealed; errors never carry credentials.
+  try {
+    return await captureOpened({ ...stored, streamUrl: openUrl(stored.streamUrl) });
+  } catch (err) {
+    throw new Error(scrubText(err instanceof Error ? err.message : String(err)));
+  }
+}
+
+async function captureOpened(camera: Camera): Promise<CaptureResult> {
   let buf: Buffer;
   let mimeType = "image/jpeg";
 
