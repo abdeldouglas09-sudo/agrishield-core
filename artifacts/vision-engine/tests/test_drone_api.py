@@ -7,6 +7,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from agrishield import command_auth
 from agrishield.app import AgriShield
 from agrishield.config import AppConfig, CameraConfig, DroneConfig, SafetyConfig
 from agrishield.drone_api import TOKEN_HEADER, shared_token
@@ -26,6 +27,23 @@ def wait_for(pred, timeout=30.0, step=0.05):
     return False
 
 
+class SigningClient(TestClient):
+    """The api-server signs every command with an operator envelope
+    (command_auth.py, safety review item 1); this client does the same."""
+
+    def post(self, url, *, json=None, headers=None, **kw):   # type: ignore[override]
+        headers = dict(headers or {})
+        if TOKEN_HEADER in headers:
+            import json as _json
+
+            raw = _json.dumps(json).encode() if json is not None else b""
+            headers.update(command_auth.sign_envelope("test-secret", method="POST", path=url.split("?")[0],
+                                                      body=raw, operator="test-operator", role="operator"))
+            headers["content-type"] = "application/json"
+            return super().post(url, content=raw, headers=headers, **kw)
+        return super().post(url, json=json, headers=headers, **kw)
+
+
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("SESSION_SECRET", "test-secret")
@@ -38,7 +56,7 @@ def api(tmp_path, monkeypatch):
     v = SimVehicle(*HOME, speed_factor=20)
     shield = AgriShield(cfg, vehicle=v, time_scale=20)
     shield.start()
-    client = TestClient(create_web_app(shield))
+    client = SigningClient(create_web_app(shield))
     yield client, shield, {TOKEN_HEADER: shared_token("test-secret")}
     shield.stop()
 

@@ -1,5 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { LayoutDashboard, Crosshair, History, List, RadioTower, Activity, Map, Cpu, Video, ScanEye, BrainCircuit } from "lucide-react";
+import { useOperator } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
 interface AppLayoutProps {
@@ -8,6 +9,7 @@ interface AppLayoutProps {
 
 export function AppLayout({ children }: AppLayoutProps) {
   const [location] = useLocation();
+  const { operator, logout } = useOperator();
 
   const navItems = [
     { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -59,6 +61,12 @@ export function AppLayout({ children }: AppLayoutProps) {
             );
           })}
         </nav>
+        {operator && (
+          <div className="p-3 border-t border-border text-xs text-muted-foreground flex items-center justify-between gap-2">
+            <span>{operator.username} · {operator.role}{operator.emergency ? " · emergency" : ""}</span>
+            <button type="button" className="underline hover:text-foreground" onClick={() => void logout()}>Log out</button>
+          </div>
+        )}
       </aside>
 
       {/* Main Content */}

@@ -14,6 +14,10 @@ import {
   type FleetCommand,
 } from "../lib/flight-engine";
 import { logger } from "../lib/logger";
+import { randomUUID } from "crypto";
+import { EMERGENCY_REAUTH_MS, FORCE_DISARM_PHRASE, actorFor } from "../lib/auth";
+import { DEFAULT_TTL_MS } from "../lib/command-envelope";
+import { siteId } from "../lib/runtime-env";
 
 // ─── Drone routes ─────────────────────────────────────────────────────────────
 //
@@ -177,16 +181,42 @@ router.post("/commands", async (req, res) => {
   }
   const body = parsed.data;
   const engineCmd = ENGINE_COMMANDS[body.command];
+  const op = req.operator!;
+  let params: { reason?: unknown; confirm?: unknown } = {};
+  try { params = JSON.parse(body.parameters ?? "{}") as typeof params; } catch { /* ignore */ }
+  const reason = typeof params.reason === "string" ? params.reason.trim() : "";
+  const confirm = typeof params.confirm === "string" ? params.confirm.trim() : "";
 
+  // Safety review item 1: the emergency motor stop is its own workflow.
+  if (body.command === "force_disarm") {
+    const refuse = (status: number, error: string) => {
+      logger.warn({ user: op.username, command: body.command, error }, "Emergency command refused");
+      res.status(status).json({ error });
+    };
+    if (!op.emergency) { refuse(403, "force_disarm needs the emergency grant"); return; }
+    if (confirm !== FORCE_DISARM_PHRASE) { refuse(400, `type "${FORCE_DISARM_PHRASE}" to confirm`); return; }
+    if (!reason) { refuse(400, "force_disarm needs a reason"); return; }
+    if (Date.now() - op.authTimeMs > EMERGENCY_REAUTH_MS) {
+      refuse(403, "re-enter your password (POST /api/auth/reauth): force_disarm needs a login from the last 5 minutes");
+      return;
+    }
+    logger.error({ user: op.username, reason }, "EMERGENCY force_disarm requested");
+  }
+
+  const commandId = randomUUID();
   const [command] = await db
     .insert(droneCommandsTable)
-    .values({ command: body.command, parameters: body.parameters ?? null, status: "pending" })
+    .values({
+      command: body.command, parameters: body.parameters ?? null, status: "pending",
+      operator: op.username, role: op.role, siteId: siteId(), commandId,
+      expiresAt: new Date(Date.now() + DEFAULT_TTL_MS),
+    })
     .returning();
 
   const fail = async (status: number, error: string) => {
     const [row] = await db
       .update(droneCommandsTable)
-      .set({ status: "failed" })
+      .set({ status: "failed", outcome: error })
       .where(eq(droneCommandsTable.id, command.id))
       .returning();
     res.status(status).json({ error, command: row });
@@ -197,19 +227,19 @@ router.post("/commands", async (req, res) => {
     return;
   }
   try {
-    let reason: string | undefined;
-    try { reason = (JSON.parse(body.parameters ?? "{}") as { reason?: string }).reason; } catch { /* ignore */ }
-    await simController.engine.command(engineCmd, { reason: reason ?? "dashboard operator" });
+    await simController.engine.command(engineCmd, actorFor(op), {
+      reason: reason || `dashboard operator ${op.username}`, confirm: confirm || undefined, commandId,
+    });
   } catch (err) {
     const status = err instanceof FlightEngineError ? (err.status === 409 ? 409 : 502) : 502;
     const msg = err instanceof Error ? err.message : String(err);
-    logger.warn({ command: body.command, err: msg }, "Drone command failed");
+    logger.warn({ command: body.command, user: op.username, commandId, err: msg }, "Drone command failed");
     await fail(status, msg);
     return;
   }
   const [row] = await db
     .update(droneCommandsTable)
-    .set({ status: "executed" })
+    .set({ status: "executed", outcome: "accepted by flight engine" })
     .where(eq(droneCommandsTable.id, command.id))
     .returning();
   void simController.engine.poll();
@@ -239,14 +269,28 @@ router.post("/fleet/command", async (req, res) => {
     res.status(400).json({ error: `"${command}" needs a drone id.` });
     return;
   }
+  const op = req.operator!;
+  const commandId = randomUUID();
+  const audit = async (status: string, outcome: string) => {
+    try {
+      await db.insert(droneCommandsTable).values({
+        command: `fleet:${command}`, parameters: drone ? JSON.stringify({ drone }) : null, status, outcome,
+        operator: op.username, role: op.role, siteId: siteId(), commandId, expiresAt: new Date(Date.now() + DEFAULT_TTL_MS),
+      });
+    } catch (err) {
+      logger.error({ err, commandId }, "Could not record the fleet command in the audit table");
+    }
+  };
   try {
-    const out = await simController.engine.fleetCommand(command, drone);
+    const out = await simController.engine.fleetCommand(command, actorFor(op), drone, commandId);
+    await audit("executed", out.message ?? "accepted by flight engine");
     void simController.engine.poll();
     res.json(out);
   } catch (err) {
     const status = err instanceof FlightEngineError ? (err.status === 409 ? 409 : 502) : 502;
     const msg = err instanceof Error ? err.message : String(err);
-    logger.warn({ command, drone, err: msg }, "Fleet command failed");
+    await audit("failed", msg);
+    logger.warn({ command, drone, user: op.username, err: msg }, "Fleet command failed");
     res.status(status).json({ error: msg });
   }
 });

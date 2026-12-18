@@ -1,6 +1,8 @@
 import { EventEmitter } from "events";
 import type { DroneTelemetry } from "./drone-simulator";
 import { VISION_ENGINE_URL, VISION_TOKEN_HEADER, visionEngineToken } from "./vision-engine";
+import { SYSTEM_ACTOR, signEnvelope, type CommandActor } from "./command-envelope";
+import { isProduction } from "./runtime-env";
 
 // ─── Flight engine client ─────────────────────────────────────────────────────
 //
@@ -375,13 +377,17 @@ export class FlightEngineClient extends EventEmitter {
     }
   }
 
-  async command(command: EngineCommand, opts: { mode?: string; reason?: string } = {}): Promise<{ ok: boolean }> {
-    return (await this._request("POST", "/api/drone/command", { command, ...opts }, 15000)) as { ok: boolean };
+  /** Every command is signed with the operator who sent it (command-envelope.ts). */
+  async command(command: EngineCommand, actor: CommandActor,
+    opts: { mode?: string; reason?: string; confirm?: string; commandId?: string } = {}): Promise<{ ok: boolean }> {
+    const { commandId, ...body } = opts;
+    return (await this._request("POST", "/api/drone/command", { command, ...body }, 15000, actor, commandId)) as { ok: boolean };
   }
 
-  async fleetCommand(command: FleetCommand, drone?: string): Promise<{ ok: boolean; message: string }> {
-    return (await this._request("POST", "/api/fleet/command", drone ? { command, drone } : { command }, 15000)) as
-      { ok: boolean; message: string };
+  async fleetCommand(command: FleetCommand, actor: CommandActor, drone?: string, commandId?: string):
+    Promise<{ ok: boolean; message: string }> {
+    return (await this._request("POST", "/api/fleet/command", drone ? { command, drone } : { command }, 15000, actor,
+      commandId)) as { ok: boolean; message: string };
   }
 
   /** Brain state + explanations newer than `since` (GET /api/drone/ai). */
@@ -416,9 +422,9 @@ export class FlightEngineClient extends EventEmitter {
     }
   }
 
-  async dispatch(req: { lat: number; lon: number; label: string; camera: string; ref: string; confidence: number; manual: boolean }):
-    Promise<{ ok: boolean; mission: EngineMission }> {
-    return (await this._request("POST", "/api/drone/dispatch", req, 10000)) as { ok: boolean; mission: EngineMission };
+  async dispatch(req: { lat: number; lon: number; label: string; camera: string; ref: string; confidence: number; manual: boolean },
+    actor: CommandActor = SYSTEM_ACTOR): Promise<{ ok: boolean; mission: EngineMission }> {
+    return (await this._request("POST", "/api/drone/dispatch", req, 10000, actor)) as { ok: boolean; mission: EngineMission };
   }
 
   // ── Private ─────────────────────────────────────────────────────────────────
@@ -461,18 +467,27 @@ export class FlightEngineClient extends EventEmitter {
     this.emit("drone_connection", c);
   }
 
-  private async _request(method: "GET" | "POST", path: string, body: unknown, timeoutMs: number): Promise<unknown> {
+  private async _request(method: "GET" | "POST", path: string, body: unknown, timeoutMs: number,
+    actor?: CommandActor, commandId?: string): Promise<unknown> {
     const headers: Record<string, string> = { accept: "application/json" };
     const token = visionEngineToken();
     if (token) headers[VISION_TOKEN_HEADER] = token;
     if (body !== undefined) headers["content-type"] = "application/json";
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    if (method !== "GET") {
+      // Safety review item 1: no unsigned commands. Without SESSION_SECRET only
+      // a development engine (open, localhost-only) accepts them.
+      if (!actor) throw new FlightEngineError("internal error: command without an operator", 500);
+      if (token) Object.assign(headers, signEnvelope({ method, path, body: payload ?? "", actor, commandId }).headers);
+      else if (isProduction()) throw new FlightEngineError("SESSION_SECRET is not configured: command not sent", 503);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const resp = await fetch(`${this.baseUrl}${path}`, {
         method,
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: payload,
         signal: controller.signal,
       });
       const text = await resp.text();

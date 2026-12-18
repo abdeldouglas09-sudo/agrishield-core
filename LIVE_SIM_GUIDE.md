@@ -1,5 +1,10 @@
 # Live simulated mission: ArduPilot SITL + engine + AI Command (Windows laptop)
 
+> **Operator login (2026-12-17, safety review item 1).** The dashboard now needs a login and the engine fails
+> closed without `SESSION_SECRET`. Create an account first (`pnpm --filter @workspace/api-server run operator add
+> abdel --role admin --emergency`) and run `pnpm --filter @workspace/db run push`, or set
+> `AGRISHIELD_ENV=development` on both processes for a local simulator. Details: [`SECURITY_OPERATORS.md`](SECURITY_OPERATORS.md).
+
 One guide, top to bottom. At the end you watch a virtual feral hog sounder get confirmed, intercepted and pushed
 off a simulated West Texas farm by an ArduPilot SITL copter, with the AI reasoning streaming live on the
 **AI Command** page.

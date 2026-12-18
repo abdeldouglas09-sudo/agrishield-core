@@ -1,5 +1,10 @@
 # AgriShield upgrade notes: tactical AI brain, hog dataset pipeline, resilience, AI dashboard
 
+> **Operator login (2026-12-17, safety review item 1).** The dashboard now needs a login and the engine fails
+> closed without `SESSION_SECRET`. Create an account first (`pnpm --filter @workspace/api-server run operator add
+> abdel --role admin --emergency`) and run `pnpm --filter @workspace/db run push`, or set
+> `AGRISHIELD_ENV=development` on both processes for a local simulator. Details: [`SECURITY_OPERATORS.md`](SECURITY_OPERATORS.md).
+
 Date: 2026-12-15. Builds on PR 8 (autonomous pursuit, knowledge base, flight guard, JSON logs).
 Architecture unchanged: **Python (`artifacts/vision-engine`) owns flight, MAVLink, sim, failsafes and vision;
 TypeScript only shows state and forwards operator commands.** Single F450 first; the fleet code stays modular.

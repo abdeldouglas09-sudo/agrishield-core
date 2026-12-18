@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from "ws";
 import type { IncomingMessage, Server } from "http";
 import type { DroneTelemetry } from "./drone-simulator";
+import { operatorFromCookieHeader } from "./auth";
 
 // ─── Message types ────────────────────────────────────────────────────────────
 
@@ -37,7 +38,15 @@ export class TelemetryBroadcaster {
 
   attach(server: Server): void {
     if (this._wss) return;
-    this._wss = new WebSocketServer({ server, path: "/api/ws" });
+    // Safety review item 1: the upgrade needs a logged-in operator's cookie.
+    this._wss = new WebSocketServer({
+      server,
+      path: "/api/ws",
+      verifyClient: (info, done) => {
+        if (operatorFromCookieHeader(info.req.headers.cookie)) done(true);
+        else done(false, 401, "login required");
+      },
+    });
 
     this._wss.on("connection", (ws: WebSocket, _req: IncomingMessage) => {
       this._clients.add(ws);

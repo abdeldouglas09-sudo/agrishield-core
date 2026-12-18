@@ -4,6 +4,7 @@ import { simController } from "./sim-controller";
 import { haversineDistance } from "./drone-simulator";
 import { FlightEngineError, type EngineMission } from "./flight-engine";
 import { logger } from "./logger";
+import { SYSTEM_ACTOR, type CommandActor } from "./command-envelope";
 
 // ─── Dispatch service ─────────────────────────────────────────────────────────
 //
@@ -149,7 +150,8 @@ export async function requestDispatch(req: DispatchRequest): Promise<DispatchOut
       confidence: Math.max(0, Math.min(1, req.confidence)),
       manual: false,
     });
-    await db.insert(droneCommandsTable).values({ command: "dispatch", parameters: params, status: "executed" });
+    await db.insert(droneCommandsTable).values({ command: "dispatch", parameters: params, status: "executed",
+      operator: SYSTEM_ACTOR.operator, role: SYSTEM_ACTOR.role });
     broadcast(row);
     logger.info(
       { dispatchId: row.id, missionId: res.mission.id, cameraId: req.cameraId, confidence: req.confidence,
@@ -159,7 +161,8 @@ export async function requestDispatch(req: DispatchRequest): Promise<DispatchOut
     return { created: true, dispatch: row };
   } catch (err) {
     const reason = err instanceof FlightEngineError ? `Flight engine refused: ${err.message}` : `Flight engine error: ${String(err)}`;
-    await db.insert(droneCommandsTable).values({ command: "dispatch", parameters: params, status: "failed" });
+    await db.insert(droneCommandsTable).values({ command: "dispatch", parameters: params, status: "failed",
+      operator: SYSTEM_ACTOR.operator, role: SYSTEM_ACTOR.role, outcome: reason });
     const failed = await setStatus(row.id, { status: "failed", statusReason: reason, completedAt: new Date() });
     logger.warn({ dispatchId: row.id, reason }, "Dispatch refused by flight engine");
     return { created: true, dispatch: failed ?? row };
@@ -167,7 +170,7 @@ export async function requestDispatch(req: DispatchRequest): Promise<DispatchOut
 }
 
 /** Operator recall. Returns null when the dispatch does not exist. */
-export async function cancelDispatch(id: number): Promise<{ dispatch: Dispatch | null; conflict: boolean; error?: string }> {
+export async function cancelDispatch(id: number, actor: CommandActor): Promise<{ dispatch: Dispatch | null; conflict: boolean; error?: string }> {
   const [row] = await db.select().from(dispatchesTable).where(eq(dispatchesTable.id, id)).limit(1);
   if (!row) return { dispatch: null, conflict: false };
   if (!ACTIVE_STATUSES.includes(row.status as (typeof ACTIVE_STATUSES)[number])) {
@@ -175,7 +178,7 @@ export async function cancelDispatch(id: number): Promise<{ dispatch: Dispatch |
   }
   let recalled = true;
   try {
-    await simController.engine.command("recall");
+    await simController.engine.command("recall", actor, { reason: `dispatch ${id} cancelled by ${actor.operator}` });
   } catch (err) {
     // 409 = the engine has no mission running (already ended): still close the row.
     recalled = err instanceof FlightEngineError && err.status === 409;
@@ -183,6 +186,8 @@ export async function cancelDispatch(id: number): Promise<{ dispatch: Dispatch |
   }
   await db.insert(droneCommandsTable).values({
     command: "recall",
+    operator: actor.operator,
+    role: actor.role,
     parameters: JSON.stringify({ dispatchId: id }),
     status: recalled ? "executed" : "failed",
   });

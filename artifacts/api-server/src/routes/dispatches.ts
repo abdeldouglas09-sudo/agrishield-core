@@ -3,6 +3,7 @@ import { desc } from "drizzle-orm";
 import { db, dispatchesTable } from "@workspace/db";
 import { CancelDispatchParams, ListDispatchesQueryParams } from "@workspace/api-zod";
 import { cancelDispatch } from "../lib/dispatch-service";
+import { actorFor } from "../lib/auth";
 
 const router = Router();
 
@@ -15,7 +16,7 @@ router.get("/", async (req, res) => {
 
 router.post("/:id/cancel", async (req, res) => {
   const { id } = CancelDispatchParams.parse(req.params);
-  const { dispatch, conflict, error } = await cancelDispatch(id);
+  const { dispatch, conflict, error } = await cancelDispatch(id, actorFor(req.operator!));
   if (!dispatch) { res.status(404).json({ error: "Dispatch not found" }); return; }
   if (error) { res.status(502).json({ error }); return; }
   if (conflict) { res.status(409).json({ error: `Dispatch is already ${dispatch.status}` }); return; }
