@@ -163,6 +163,26 @@ def test_handover_and_return_never_below_the_floors():
     assert th.must_leave_pct >= 20.0 and th.call_relief_pct >= 30.0
 
 
+def test_verify_trip_check_respects_the_return_floor():
+    cfg = load_fleet_config({"boundary": square(0, 0, 400), "max_drones": 2})
+    sim = FleetSim(cfg, 2)
+    s = sim.coord.slots["D1"]
+    real = s.vehicle.telemetry
+
+    def at(pct):
+        def tel():
+            t = real()
+            t.battery_pct = pct
+            return t
+        return tel
+
+    home = sim.coord.plan.home
+    s.vehicle.telemetry = at(19.0)
+    assert not sim.coord._battery_ok_for_trip(s, home)      # computed need ~0 % near home, floor is 20 %
+    s.vehicle.telemetry = at(60.0)
+    assert sim.coord._battery_ok_for_trip(s, home)
+
+
 def test_standalone_return_reserve_floor():
     s = SafetyConfig(home_lat=HOME[0], home_lon=HOME[1], min_battery_pct=50, rtl_battery_pct=10, land_battery_pct=5)
     assert s.min_return_reserve_pct == 20

@@ -929,7 +929,7 @@ class FleetCoordinator:
         trip = energy.leg_cost_pct(dist(pos, pt), self.spec) \
             + energy.drain_pct_per_s(self.spec) * self.cfg.patrol.verify_hold_s
         th = handover.thresholds(pt, pt, self.plan.home, self.spec, overlap_s=0.0)
-        return t.battery_pct - trip > th.must_leave_pct
+        return t.battery_pct - trip > max(th.must_leave_pct, self.cfg.min_return_reserve_pct)   # item 8 floor
 
     def _start_verify(self, s: Slot, vid: int, pt: XY, label: str, launching: bool = False) -> None:
         s.verify_id, s.verify_point, s.verify_arrived = vid, pt, None
