@@ -131,6 +131,10 @@ class MavlinkVehicle(Vehicle):
         self._other_systems: set[int] = set()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        # Last receive time of each safety-critical stream (safety review item 3).
+        self._rx_at: dict[str, float] = {}
+        self._params: dict[str, float] = {}
+        self._param_cond = threading.Condition()
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -158,7 +162,31 @@ class MavlinkVehicle(Vehicle):
         t.connected = age is not None and age < HEARTBEAT_TIMEOUT_S
         t.link_ok = t.connected and self.master is not None
         t.heartbeat_age_s = round(age, 2) if age is not None else None
+        now = time.monotonic()
+        for stream in ("position", "battery", "gps"):
+            at = self._rx_at.get(stream)
+            setattr(t, f"{stream}_age_s", round(now - at, 2) if at is not None else None)
         return t
+
+    def read_params(self, names: list[str], timeout_s: float = 5.0) -> dict[str, float]:
+        """Read autopilot parameters (PARAM_REQUEST_READ). Missing ones are left out."""
+        m = self.master
+        if m is None or self._target_system is None:
+            return {}
+        with self._param_cond:
+            for n in names:
+                self._params.pop(n, None)
+        for n in names:
+            with self._send_lock:
+                m.mav.param_request_read_send(self._target_system, self._target_component, n.encode("ascii"), -1)
+        deadline = time.monotonic() + timeout_s
+        with self._param_cond:
+            while not all(n in self._params for n in names) and not self._stop.is_set():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self._param_cond.wait(min(left, 0.5))
+            return {n: self._params[n] for n in names if n in self._params}
 
     def link_health(self) -> dict:
         t = self.telemetry()
@@ -591,6 +619,12 @@ class MavlinkVehicle(Vehicle):
             if self._mission_upload_active:
                 self._mission_q.put(msg)
             return
+        if mtype == "PARAM_VALUE":
+            name = msg.param_id if isinstance(msg.param_id, str) else msg.param_id.decode(errors="ignore")
+            with self._param_cond:
+                self._params[name.strip("\x00 ")] = float(msg.param_value)
+                self._param_cond.notify_all()
+            return
         if mtype == "COMMAND_ACK":
             with self._ack_cond:
                 self._acks[msg.command] = (msg.result, time.monotonic())
@@ -600,6 +634,7 @@ class MavlinkVehicle(Vehicle):
         with self._state_lock:
             t = self._t
             if mtype == "GLOBAL_POSITION_INT":
+                self._rx_at["position"] = now
                 t.lat = msg.lat / 1e7
                 t.lon = msg.lon / 1e7
                 t.rel_alt_m = msg.relative_alt / 1000.0
@@ -610,8 +645,9 @@ class MavlinkVehicle(Vehicle):
             elif mtype == "SYS_STATUS":
                 if msg.onboard_control_sensors_present & PREARM_CHECK_BIT:
                     t.ready_to_arm = bool(msg.onboard_control_sensors_health & PREARM_CHECK_BIT)
-                if msg.battery_remaining >= 0:
-                    t.battery_pct = float(msg.battery_remaining)
+                self._rx_at["battery"] = now
+                # -1 = the autopilot does not know: never keep an old value then.
+                t.battery_pct = float(msg.battery_remaining) if msg.battery_remaining >= 0 else None
                 if msg.voltage_battery not in (0, 65535):
                     t.voltage_v = msg.voltage_battery / 1000.0
             elif mtype == "BATTERY_STATUS":
@@ -624,6 +660,7 @@ class MavlinkVehicle(Vehicle):
                 ls = int(msg.landed_state)
                 t.landed = None if ls == mavlink.MAV_LANDED_STATE_UNDEFINED else ls == mavlink.MAV_LANDED_STATE_ON_GROUND
             elif mtype == "GPS_RAW_INT":
+                self._rx_at["gps"] = now
                 t.gps_fix = int(msg.fix_type)
                 t.gps_sats = int(msg.satellites_visible) if msg.satellites_visible != 255 else 0
             elif mtype == "HOME_POSITION":

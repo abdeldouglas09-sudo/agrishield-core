@@ -89,6 +89,11 @@ class CameraConfig:
     # projection needs a fixed view, so a moving camera sends the drone to the
     # camera itself and the size check is skipped.
     fixed_orientation: bool = True
+    # Safety review item 5: date (or note) of the last survey of this fixed
+    # camera's lat/lon, height, heading and tilt. In production an
+    # uncalibrated fixed camera is detection-only: it alerts but never gives
+    # the drone or the brain a ground position.
+    calibrated_at: str = ""
     # "rgb" (normal / IR-night security camera such as Tapo C500) or "thermal"
     # (a real thermal core: sees body heat, see thermal.py).
     kind: str = "rgb"
@@ -354,6 +359,16 @@ class SafetyConfig:
     cold_reserve_pct: float = 5.0
     fence_lookahead_s: float = 3.0     # predict the geofence this far ahead along the course (0 = off)
     camera_stale_s: float = 5.0        # a camera with no frame for this long is "stale"
+    # Telemetry freshness (safety review item 3): a stream older than this is
+    # treated as missing, even while heartbeats keep arriving. Preflight refuses
+    # to launch on it; in the air it triggers RTL.
+    max_position_age_s: float = 3.0
+    max_battery_age_s: float = 5.0
+    max_gps_age_s: float = 3.0
+    # Static keep-out areas (safety review item 2): houses, roads, neighbours,
+    # livestock pens. [[[lat, lon], ...], ...]; every goto, takeoff and mission
+    # leg that enters or crosses one is refused by the flight wrapper.
+    exclusion_zones: list[list[list[float]]] = field(default_factory=list)
 
 
 @dataclass
@@ -748,6 +763,11 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         raise ConfigError("safety.rtl_battery_pct must be lower than safety.min_battery_pct")
     if not cfg.safety.land_battery_pct < cfg.safety.rtl_battery_pct:
         raise ConfigError("safety.land_battery_pct must be lower than safety.rtl_battery_pct")
+    if any(len(z) < 3 or any(len(pt) != 2 for pt in z) for z in cfg.safety.exclusion_zones):
+        raise ConfigError("safety.exclusion_zones: each zone needs 3+ [lat, lon] points")
+    for k in ("max_position_age_s", "max_battery_age_s", "max_gps_age_s"):
+        if not 0 < getattr(cfg.safety, k) <= 60:
+            raise ConfigError(f"safety.{k} must be between 0 and 60 s")
     if cfg.safety.boundary:
         if len(cfg.safety.boundary) < 3 or any(len(p) != 2 for p in cfg.safety.boundary):
             raise ConfigError("safety.boundary: give at least 3 points, each [lat, lon]")

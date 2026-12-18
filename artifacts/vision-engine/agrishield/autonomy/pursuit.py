@@ -220,6 +220,17 @@ class Pursuit:
             p = q
         return (*self.frame.to_latlon(*p), push)
 
+    def _in_buffer(self, xy) -> bool:
+        if self.brain is None:
+            return False
+        return any(dist(xy, b.xy) <= b.radius_m for b in self.brain.buffers)
+
+    def buffers_latlon(self) -> list[tuple[tuple[float, float], float, str]]:
+        """The brain's live protection buffers, for the flight guard's envelope."""
+        if self.brain is None:
+            return []
+        return [(self.frame.to_latlon(*b.xy), b.radius_m, b.what) for b in self.brain.buffers]
+
     def _goto(self, lat, lon, alt):
         return None if lat is None else self._safe_goto(lat, lon, alt)
 
@@ -249,10 +260,21 @@ class Pursuit:
             if now - st.phase_since > c.search_s:
                 return Command("search", done="lost", note="فُقد أثر القطيع")
             # Slow orbit around the last known position (4 points, one per ~quarter of search_s).
+            # Safety review item 2: an orbit point inside a livestock / dog / people
+            # buffer (or outside the fence) is skipped; if none is safe, hold.
             k = int((now - st.phase_since) / max(c.search_s / 4, 1.0)) % 4
-            lat, lon = self.frame.to_latlon(*offset(self.frame.to_xy(obs.lat, obs.lon), k * 90.0, c.search_radius_m))
-            return Command("search", self._safe_goto(lat, lon, self._alt(c.track_alt_m)), (obs.lat, obs.lon),
-                           c.track_speed_ms, note="يبحث حول آخر موقع")
+            centre = self.frame.to_xy(obs.lat, obs.lon)
+            alt = self._alt(c.track_alt_m)
+            for i in range(4):
+                q = offset(centre, ((k + i) % 4) * 90.0, c.search_radius_m)
+                if not self._in_buffer(q):
+                    lat, lon = self.frame.to_latlon(*q)
+                    if not self.fence_violation(lat, lon, alt):
+                        return Command("search", (lat, lon, alt), (obs.lat, obs.lon),
+                                       c.track_speed_ms, note="يبحث حول آخر موقع")
+            self.state.fence_holds += 1
+            return Command("search", None, (obs.lat, obs.lon), c.track_speed_ms,
+                           note="no safe search point (people / livestock buffers or fence): holding")
 
         d = haversine_m(drone[0], drone[1], obs.lat, obs.lon) if drone else float("inf")
         if st.phase == "search":

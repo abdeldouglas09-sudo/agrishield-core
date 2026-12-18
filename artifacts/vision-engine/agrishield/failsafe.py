@@ -31,7 +31,7 @@ from typing import Callable
 
 from .config import SafetyConfig
 from .geo import bearing_deg, haversine_m
-from .vehicle import Telemetry, Vehicle
+from .vehicle import CONFIRMS, Telemetry, Vehicle
 
 log = logging.getLogger(__name__)
 
@@ -186,6 +186,20 @@ def check(
 ) -> Decision | None:
     """What the drone must do right now for safety, or None. Only meaningful while armed and airborne.
     With a Resilience, also: battery heat, wind / gusts, unstable link, predicted geofence breach."""
+    # Safety review item 3: invalid or frozen battery / position / GPS data is a
+    # reason to come home, even while heartbeats keep arriving.
+    from .telemetry_validity import problems as _telemetry_problems, summary as _summary
+
+    found = _telemetry_problems(t, safety)
+    if found:
+        # A broken battery reading must not hide a geofence breach: when the
+        # position itself is trustworthy, report the breach first (same action).
+        position_ok = not any(r.startswith(("position", "altitude", "gps")) for _, r in found)
+        breach = flight_violation(t, home, safety) if position_ok else None
+        if breach:
+            return Decision("rtl", "geofence", f"تجاوز السياج الجغرافي: {breach}، عودة إلى نقطة الإقلاع")
+        kind = "telemetry_stale" if all(k == "stale" for k, _ in found) else "telemetry_invalid"
+        return Decision("rtl", kind, f"بيانات القياس غير صالحة ({_summary(found)})، عودة إلى نقطة الإقلاع")
     if t.battery_pct is not None:
         if t.battery_pct <= safety.land_battery_pct:
             return Decision("land", "critical_battery", f"البطارية حرجة ({t.battery_pct:.0f}%)، هبوط فوري في المكان")
@@ -259,6 +273,8 @@ class FailsafeMonitor:
         self.resilience = resilience
         self.events: deque[FailsafeEvent] = deque(maxlen=50)
         self._latched: set[str] = set()
+        # Safety review item 4: the recovery command awaiting telemetry confirmation.
+        self._pending: dict | None = None
         self._lost_since: float | None = None
         self._link_lost = False
         self._pilot = False
@@ -332,6 +348,7 @@ class FailsafeMonitor:
 
         if not t.armed:
             self._latched.clear()
+            self._pending = None
             self._pilot = False
             self.drain.reset()
             return
@@ -342,6 +359,10 @@ class FailsafeMonitor:
         if pilot and not self._pilot:
             self._fire("pilot_override", "none", f"الطيار يتحكم يدوياً ({t.mode})، النظام لن يرسل أوامر")
         self._pilot = pilot
+        if pilot or self.mission_active():
+            self._pending = None          # pilot / mission owns the drone now
+        else:
+            self._pending_step(t, now)
 
         d = check(t, home_of(t, self.safety), self.safety, self.return_speed_ms, self.drain.rate(),
                   resilience=self.resilience)
@@ -362,11 +383,44 @@ class FailsafeMonitor:
             self._fire(d.kind, d.action, d.reason)
             self._command(d.action)
 
+    CONFIRM_S = 8.0
+    RETRY_S = 5.0
+
     def _command(self, action: str) -> None:
-        mode = "LAND" if action == "land" else "RTL"
-        if not self.v.set_mode(mode):
+        self._send_rung(["LAND"] if action == "land" else ["RTL", "LAND"])
+
+    def _send_rung(self, ladder: list[str]) -> None:
+        """Send the first rung that the autopilot accepts and wait (across
+        evaluate() ticks) for telemetry to confirm it. Refused rungs escalate
+        (RTL -> LAND) and the last rung is retried; it is never assumed done."""
+        now = time.monotonic()
+        while ladder:
+            mode = ladder[0]
+            if self.v.set_mode(mode):
+                self._pending = {"mode": mode, "ladder": list(ladder), "sent": True,
+                                 "deadline": now + self.CONFIRM_S / self.time_scale}
+                return
             log.error("failsafe: autopilot refused %s", mode)
             self._fire("command_refused", "none", f"الطيار الآلي رفض {mode}، تحكم يدوياً فوراً")
+            if len(ladder) == 1:
+                break
+            ladder = ladder[1:]
+        self._pending = {"mode": ladder[0], "ladder": ladder[-1:], "sent": False,
+                         "deadline": now + self.RETRY_S / self.time_scale}
+
+    def _pending_step(self, t: Telemetry, now: float) -> None:
+        p = self._pending
+        if p is None:
+            return
+        if p["sent"] and t.mode in CONFIRMS.get(p["mode"], {p["mode"]}):
+            self._pending = None
+            return
+        if now < p["deadline"]:
+            return
+        if p["sent"]:
+            self._fire("command_unconfirmed", "none",
+                       f"قَبِل الطيار الآلي {p['mode']} لكن الوضع ما زال {t.mode}، تصعيد")
+        self._send_rung(p["ladder"][1:] or p["ladder"][-1:])
 
     def _fire(self, kind: str, action: str, reason: str) -> None:
         e = FailsafeEvent(kind, action, reason, time.time())
