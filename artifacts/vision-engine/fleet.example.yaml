@@ -16,7 +16,12 @@ fleet:
       - [31.4654, -100.4463]
   home_lat: 31.46          # charging pad (defaults to the boundary centre)
   home_lon: -100.44
-  max_drones: 4            # 1-4; drones beyond what coverage needs become relief spares
+  max_drones: 4            # up to max_fleet_size; drones beyond what coverage needs become relief spares
+  max_fleet_size: 4        # the validated ceiling for this deployment (raise only after testing that size)
+  charging_pads: 0         # pads / battery swap stations at home (0 = one per drone)
+  min_handover_pct: 30     # call relief at or above this battery level (provisional floor)
+  min_return_reserve_pct: 20   # head home at or above this (provisional floor)
+  profile: 6s-standard     # profiles/6s-standard.yaml: NOT measured, blocked in production
   target_response_s: 180   # worst case, alert to drone over the spot
   four_sector_layout: quadrants   # or "compass" for North/East/South/West wedges
   handover_overlap_s: 30   # relief and outgoing drone both on station this long

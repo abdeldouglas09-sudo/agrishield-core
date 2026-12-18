@@ -100,7 +100,7 @@ class FleetConfig:
     # (North/East/South/West wedges, each touching the farm centre).
     four_sector_layout: str = "quadrants"
     # "continuous": only as many drones on duty as the spares can keep relieving.
-    # "max_response": up to 4 on duty for speed, accepting recharge gaps.
+    # "max_response": up to max_fleet_size on duty for speed, accepting recharge gaps.
     coverage_mode: str = "continuous"
     # Seconds the relief drone and the outgoing drone must both be on station.
     handover_overlap_s: float = 30.0

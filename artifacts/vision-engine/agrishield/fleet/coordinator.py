@@ -53,7 +53,7 @@ from . import energy, handover, herding
 from .config import FleetConfig
 from .geometry import XY, dist
 from .perimeter import Arc, PerimeterPlan, plan_perimeter, split_arcs
-from .sectors import FleetPlan, Sector, plan_fleet, resplit
+from .sectors import FleetPlan, Sector, capacity_report, plan_fleet, resplit
 
 log = logging.getLogger(__name__)
 
@@ -289,7 +289,8 @@ class FleetCoordinator:
     def status(self) -> dict:
         with self._lock:
             out = {"running": self.running, "sectors": [s.summary() for s in self.sectors.values()],
-                   "drones": [], "herd": None, "uncovered_s": {k: round(v) for k, v in self.uncovered_s.items()}}
+                   "drones": [], "herd": None, "uncovered_s": {k: round(v) for k, v in self.uncovered_s.items()},
+                   "capacity": capacity_report(self.cfg, self.plan)}
             for s in self.slots.values():
                 t = s.vehicle.telemetry()
                 d = s.to_dict()
