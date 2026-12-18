@@ -100,10 +100,15 @@ def test_size_check_skipped_without_aim():
         assert kept == [big] and big.height_m is None
 
 
-def test_moving_camera_targets_camera_location():
+def test_moving_camera_is_detection_only():
+    # Safety review item 5 (PR 1b): this used to return the camera's own
+    # position at distance 0, which then became a drone / brain target. A
+    # camera that can move on its own now gives no actionable location.
     cam = CameraConfig("b", source="x.mp4", lat=30.0, lon=-97.0, heading_deg=90, fixed_orientation=False, **CAM)
-    lat, lon, d = _pipeline(cam, _default_watch()).locate(_animal("wild boar", 15, 0.7))
-    assert (lat, lon, d) == (30.0, -97.0, 0.0)
+    p = _pipeline(cam, _default_watch())
+    assert p.locate(_animal("wild boar", 15, 0.7)) is None
+    est = p.locate_estimate(_animal("wild boar", 15, 0.7))
+    assert not est.valid and (est.lat, est.lon) == (30.0, -97.0)
     lat2, lon2, d2 = _pipeline(AIMED, _default_watch()).locate(_animal("wild boar", 15, 0.7))
     assert d2 == pytest.approx(15, abs=0.1) and lon2 > -97.0
 

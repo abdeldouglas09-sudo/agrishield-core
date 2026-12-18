@@ -47,6 +47,7 @@ class SimVehicle(Vehicle):
         self._mission_idx = 0
         self._batt_fs = 0  # 0 none, 1 low (RTL), 2 critical (LAND)
         self._link_down_until = 0.0
+        self._frozen: dict[str, float] = {}   # stream -> reported age (freeze_stream)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -70,7 +71,15 @@ class SimVehicle(Vehicle):
             t = Telemetry(**self._t.to_dict())
         if time.monotonic() < self._link_down_until:
             t.connected = False
+        for stream in ("position", "battery", "gps"):
+            setattr(t, f"{stream}_age_s", self._frozen.get(stream, 0.0))
         return t
+
+    def freeze_stream(self, stream: str, age_s: float = 30.0) -> None:
+        """Test helper: report `stream` (position | battery | gps) as `age_s`
+        seconds old while the heartbeat continues, like a radio that drops
+        one message type."""
+        self._frozen[stream] = float(age_s)
 
     # ── Test helpers ──────────────────────────────────────────────────────────
 

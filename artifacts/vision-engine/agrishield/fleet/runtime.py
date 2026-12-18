@@ -36,6 +36,8 @@ KIND_AR = {
     "patrol_launch": "انطلاق دورية",
     "patrol_late": "دورية متأخرة",
     "returning": "عودة",
+    "recovering": "استعادة (بانتظار تأكيد الطيار الآلي)",
+    "command_failed": "فشل أمر الاستعادة",
     "ground": "على الأرض",
     "pilot": "الطيار يتحكم",
     "lost": "انقطاع الاتصال",
@@ -74,7 +76,15 @@ def build_vehicles(cfg: FleetConfig, simulation: bool = False) -> dict[str, Vehi
             from ..vehicle_sim import SimVehicle
 
             out[d.id] = SimVehicle(home_lat, home_lon)
-    return out
+    # Safety review item 2: fleet drones get the same guard (pilot wins,
+    # geofence, altitude / speed clamps, path and buffer envelope) as the
+    # standalone drone, sized to the farm by the coordinator's rules.
+    from ..vehicle_guard import GuardedVehicle
+    from .coordinator import fleet_safety
+    from .sectors import plan_fleet
+
+    safety = fleet_safety(cfg, plan_fleet(cfg, available=len(out)))
+    return {vid: GuardedVehicle(v, safety) for vid, v in out.items()}
 
 
 class FleetRuntime:

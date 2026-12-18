@@ -28,8 +28,13 @@ cameras:
     max_range_m: 80
     # Turn OFF any auto-tracking / patrol / PTZ tour in the camera's own app
     # (Tapo: Smart Tracking + Patrol). If it can move on its own, set this to
-    # false (the drone then goes to the camera itself).
+    # false: the camera then alerts only (detection-only) and never gives the
+    # drone a ground position, because its heading is unknown.
     fixed_orientation: true
+    # Date of the last survey of lat/lon, height, heading and tilt. Required in
+    # production (AGRISHIELD_ENV=production) before this camera may give the
+    # drone a ground position; empty = alerts only.
+    calibrated_at: ""
     # Night: leave the Tapo night mode on "Auto" (IR). The engine notices the grey
     # IR picture and sharpens it before detection. The C500 IR reaches ~30 m:
     # beyond that at night it sees nothing, so place cameras to cover the fence
@@ -189,6 +194,12 @@ safety:
   #  - [31.9460, 35.9350]
   #  - [31.9460, 35.9280]
   boundary_margin_m: 150        # allowed flight outside the boundary (pushing hogs out)
+  # Never fly into or across these polygons (houses, roads, pens), [lat, lon] each.
+  exclusion_zones: []
+  # Telemetry older than this is treated as invalid: no launch, RTL in flight.
+  max_position_age_s: 3
+  max_battery_age_s: 5
+  max_gps_age_s: 3
 
 notify:
   telegram:

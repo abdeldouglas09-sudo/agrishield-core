@@ -77,6 +77,11 @@ class FakeAutopilot:
         self.charge_pct_s = charge_pct_s     # on the ground ("battery swap"), 0 = never
         self.commands: list[int] = []
         self.roi = None
+        # Onboard failsafe parameters, answered to PARAM_REQUEST_READ
+        # (failsafe_params.py). Defaults = a correctly configured 6S copter.
+        self.params: dict[str, float] = {"FS_GCS_ENABLE": 1, "FS_THR_ENABLE": 1, "BATT_FS_LOW_ACT": 2,
+                                         "BATT_FS_CRT_ACT": 1, "BATT_LOW_VOLT": 21.0, "BATT_CRT_VOLT": 20.4,
+                                         "FENCE_ENABLE": 1, "FENCE_ACTION": 1}
         self._stop = threading.Event()
 
     def start(self):
@@ -184,6 +189,13 @@ class FakeAutopilot:
                     self._ack(c)
                 else:
                     self._ack(c)
+            elif t == "PARAM_REQUEST_READ":
+                name = msg.param_id if isinstance(msg.param_id, str) else msg.param_id.decode(errors="ignore")
+                name = name.strip("\x00 ")
+                if name in self.params:
+                    names = list(self.params)
+                    self.conn.mav.param_value_send(name.encode("ascii"), float(self.params[name]),
+                                                   m.MAV_PARAM_TYPE_REAL32, len(names), names.index(name))
             elif t == "MISSION_COUNT":
                 self._mission_expected = msg.count
                 self.mission = []

@@ -31,7 +31,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
-from . import failsafe
+from . import failsafe, failsafe_params, runtime_env, telemetry_validity
 from .autonomy.config import AutonomyConfig
 from .autonomy.behavior_texas import Sighting
 from .autonomy.brain import ExplainLog
@@ -42,11 +42,15 @@ from .failsafe import PILOT_MODES, RECOVERY_MODES  # noqa: F401  (re-exported fo
 from .geo import haversine_m
 from .jsonlog import log_event
 from .payload import Payload
-from .vehicle import Vehicle
+from .vehicle import CommandOutcome, Vehicle
 
 log = logging.getLogger(__name__)
 
 GO_HOME_MODE = "RTL"
+# Safety review item 4: recovery commands must be confirmed by telemetry.
+RECOVERY_CONFIRM_S = 8.0
+RECOVERY_RETRY_S = 5.0
+RECOVERY_MAX_RETRIES = 12
 GOTO_RESEND_S = 2.0
 
 
@@ -133,6 +137,9 @@ class MissionRunner:
         # Shared with the failsafe monitor (resilience.py): link quality, wind,
         # battery temperature, fence look-ahead. None = classic rules only.
         self.resilience = resilience
+        # Onboard ArduPilot failsafe parameters (failsafe_params.py), re-read every 10 min.
+        self._params_checked_at: float | None = None
+        self._params_problems: list[str] = []
 
     # ── Public ────────────────────────────────────────────────────────────────
 
@@ -274,10 +281,30 @@ class MissionRunner:
             return t.lat, t.lon
         return None, None
 
+    def _onboard_failsafe_problems(self) -> list[str]:
+        """Production only, real autopilots only (a simulator has its failsafes built in)."""
+        if not runtime_env.is_production():
+            return []
+        reader = getattr(self.v, "read_params", None)
+        if reader is None:
+            return []
+        now = time.monotonic()
+        if self._params_checked_at is not None and now - self._params_checked_at < 600 and not self._params_problems:
+            return []
+        values = reader(list(failsafe_params.REQUIRED), timeout_s=5.0)
+        self._params_problems = failsafe_params.problems(values)
+        self._params_checked_at = now
+        if self._params_problems:
+            log_event("decision", "onboard_failsafe_problems", problems=self._params_problems)
+        return self._params_problems
+
     def _preflight(self, target: MissionTarget) -> tuple[bool, str]:
         t = self.v.telemetry()
         if not t.connected:
             return False, "لا يوجد اتصال مع الدرون"
+        bad = telemetry_validity.problems(t, self.safety)
+        if bad:
+            return False, "بيانات القياس غير صالحة: " + telemetry_validity.summary(bad)
         if t.lat is None or t.gps_fix < 3:
             return False, "الدرون بدون إشارة GPS كاملة (3D fix)"
         if t.gps_sats and t.gps_sats < self.safety.min_gps_sats:
@@ -298,6 +325,9 @@ class MissionRunner:
             if t.battery_pct - need < self.safety.rtl_battery_pct:
                 return False, (f"البطارية {t.battery_pct:.0f}% لا تكفي: الرحلة تحتاج نحو {need:.0f}% "
                                f"مع بقاء {self.safety.rtl_battery_pct:.0f}% للعودة")
+        onboard = self._onboard_failsafe_problems()
+        if onboard:
+            return False, "إعدادات الحماية في الطيار الآلي غير صحيحة: " + "; ".join(onboard)
         airborne = t.armed and t.rel_alt_m > 2.0
         if airborne and t.mode in PILOT_MODES:
             return False, f"الطيار يتحكم بالدرون يدوياً ({t.mode})"
@@ -504,6 +534,9 @@ class MissionRunner:
             self._guard(m)
             t = self.v.telemetry()
             cmd = p.step(self._now(), (t.lat, t.lon) if t.lat is not None else None)
+            env = getattr(self.v, "envelope", None)
+            if env is not None:            # safety review item 2: brain buffers bind the guard too
+                env.set_buffers(p.buffers_latlon(), now=self._now())
             m.push_deg = p.state.push_deg
             if p.state.last is not None:
                 m.distance_m = round(haversine_m(t.lat, t.lon, p.state.last.lat, p.state.last.lon), 1)
@@ -579,6 +612,38 @@ class MissionRunner:
                                                      "age_s": round(self._now() - last.seen_at, 1),
                                                      "source": last.source}}
 
+    def _confirmed_recovery(self, m: Mission, mode: str) -> str | None:
+        """Safety review item 4: request `mode` and wait for telemetry to show
+        it; a refused or unconfirmed request escalates to LAND, and LAND is
+        retried while the drone is still armed. Returns the confirmed mode, or
+        None only when the drone is armed and nothing was ever confirmed before
+        the retry budget ran out (the operator must take manual control)."""
+        confirm_s = max(0.5, RECOVERY_CONFIRM_S / self.time_scale)
+        ladder = [mode] + (["LAND"] if mode != "LAND" else [])
+        attempts = 0
+        while not self._stop.is_set():
+            step = ladder[0]
+            out = CommandOutcome.request_mode(self.v, step, timeout_s=confirm_s, poll_s=min(0.1, confirm_s / 5))
+            log_event("decision", "recovery_command", mission=m.id, mode=step, outcome=out.state, detail=out.detail)
+            if out.ok:
+                if step != mode:
+                    self._set_state(m, "returning", f"{mode} لم يُنفَّذ ({out.detail})، تصعيد إلى {step}")
+                return step
+            log.error("mission #%d: %s %s (%s)", m.id, step, out.state, out.detail)
+            t = self.v.telemetry()
+            if not t.armed:
+                return step
+            if t.mode in PILOT_MODES:
+                return t.mode
+            if len(ladder) > 1:
+                ladder = ladder[1:]
+                continue
+            attempts += 1
+            if attempts >= RECOVERY_MAX_RETRIES:
+                return None
+            self._sleep(RECOVERY_RETRY_S)
+        return None
+
     def _go_home(self, m: Mission, final_state: str, reason: str, mode: str = GO_HOME_MODE) -> None:
         t = self.v.telemetry()
         if not t.armed:
@@ -593,11 +658,12 @@ class MissionRunner:
         # Never turn a LAND into an RTL, and don't re-command a recovery already under way.
         if t.mode == "LAND" or (t.mode in RECOVERY_MODES and mode != "LAND"):
             mode = t.mode
-        elif not self.v.set_mode(mode):
-            log.error("mission #%d: %s refused by autopilot!", m.id, mode)
-            m.ended_at = time.time()
-            self._set_state(m, "failed", f"الطيار الآلي رفض {mode}، تحكم يدوياً فوراً")
-            return
+        else:
+            mode = self._confirmed_recovery(m, mode)
+            if mode is None:
+                m.ended_at = time.time()
+                self._set_state(m, "failed", "الطيار الآلي رفض RTL و LAND، تحكم يدوياً فوراً")
+                return
         deadline = time.monotonic() + 900 / self.time_scale
         while self.v.telemetry().armed and time.monotonic() < deadline and not self._stop.is_set():
             if self.v.telemetry().mode in PILOT_MODES:

@@ -26,7 +26,10 @@ from .events import EventStore, Notifier
 from .failsafe import FailsafeEvent, FailsafeMonitor
 from . import jsonlog
 from .autonomy.states import of_mission
-from .geo import haversine_m, metres_per_pixel_air, object_height_m, project_from_air, project_to_ground
+from .geo import (LocationEstimate, haversine_m, invalid_location, metres_per_pixel_air, object_height_m,
+                  project_from_air, project_to_ground)
+from .runtime_env import is_production
+from .telemetry_validity import problems as telemetry_problems
 from .mission import Mission, MissionRunner, MissionTarget
 from .resilience import Resilience
 from .thermal import ThermalBlobDetector
@@ -174,26 +177,54 @@ class CameraPipeline:
             return None
         return metres_per_pixel_air(t.rel_alt_m, self.cfg.tilt_deg, self.cfg.hfov_deg, width_px)
 
-    def locate(self, det: Detection) -> tuple[float, float, float] | None:
+    def locate(self, det: Detection) -> LocationEstimate | None:
+        """A ground position that may be acted on (drone, brain, virtual wall),
+        or None. Safety review item 5: an unknown orientation, a point at or
+        above the horizon, an uncalibrated fixed camera in production, or a
+        drone camera on stale / invalid telemetry is detection-only: the
+        alert still goes out, but no location is invented for it."""
+        est = self.locate_estimate(det)
+        return est if est is not None and est.valid else None
+
+    def locate_estimate(self, det: Detection) -> LocationEstimate | None:
+        """The projection with its validity, reason and uncertainty (for the
+        dashboard and logs). None = no camera position at all."""
         c = self.cfg
         if c.mount == "drone":
             t = self.app.carrier_telemetry(c)
-            if t is None or not t.connected or t.lat is None:
+            if t is None or not t.connected:
                 return None
+            bad = telemetry_problems(t, self.app.cfg.safety)
+            pos_bad = [r for _, r in bad if r.startswith(("position", "altitude", "gps"))]
+            if pos_bad:
+                return invalid_location("drone position not usable: " + "; ".join(pos_bad))
+            if t.heading_deg is None:
+                return invalid_location("drone heading unknown", t.lat, t.lon)
             u, v = det.center if c.tilt_deg >= 60 else det.bottom_center
-            return project_from_air(lat=t.lat, lon=t.lon, alt_m=t.rel_alt_m, heading_deg=t.heading_deg,
-                                    pitch_down_deg=c.tilt_deg, hfov_deg=c.hfov_deg, vfov_deg=c.vfov_deg,
-                                    u=u, v=v, max_range_m=max(c.max_range_m, 400.0))
+            loc = project_from_air(lat=t.lat, lon=t.lon, alt_m=t.rel_alt_m, heading_deg=t.heading_deg,
+                                   pitch_down_deg=c.tilt_deg, hfov_deg=c.hfov_deg, vfov_deg=c.vfov_deg,
+                                   u=u, v=v, max_range_m=max(c.max_range_m, 400.0))
+            if loc is None:
+                return invalid_location("point is at or above the horizon / out of range", t.lat, t.lon)
+            # GPS (~2 m) plus gimbal / heading error growing with distance.
+            return LocationEstimate(*loc, valid=True, uncertainty_m=round(2.0 + 0.05 * loc[2], 1))
         if c.lat is None or c.lon is None:
             return None
         u, v = det.bottom_center
-        # A camera that pans/auto-tracks has no known heading: target the camera itself.
-        heading = c.heading_deg if c.fixed_orientation else None
-        return project_to_ground(
-            cam_lat=c.lat, cam_lon=c.lon, height_m=c.height_m, heading_deg=heading,
+        if not c.fixed_orientation:
+            # A camera that pans / auto-tracks (PTZ) has no known heading: detection only.
+            return invalid_location("camera orientation unknown (fixed_orientation: false, PTZ / auto-tracking)",
+                                    c.lat, c.lon)
+        est = project_to_ground(
+            cam_lat=c.lat, cam_lon=c.lon, height_m=c.height_m, heading_deg=c.heading_deg,
             tilt_deg=c.tilt_deg, hfov_deg=c.hfov_deg, vfov_deg=c.vfov_deg, max_range_m=c.max_range_m,
             u=u, v=v,
         )
+        if est.valid and is_production() and not c.calibrated_at:
+            return LocationEstimate(*est, valid=False, uncertainty_m=est.uncertainty_m,
+                                    reason="camera not calibrated (set calibrated_at after surveying "
+                                           "position, height, heading and tilt)")
+        return est
 
     def screen(self, dets: list[Detection]) -> tuple[list[Detection], list[Detection]]:
         """Split detections into (kept, rejected). Livestock exclusion lives here:
