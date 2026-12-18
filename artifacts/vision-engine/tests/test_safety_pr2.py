@@ -177,8 +177,10 @@ def test_verify_trip_check_respects_the_return_floor():
         return tel
 
     home = sim.coord.plan.home
-    s.vehicle.telemetry = at(19.0)
-    assert not sim.coord._battery_ok_for_trip(s, home)      # computed need ~0 % near home, floor is 20 %
+    # Next to home the computed must-leave is ~16.5 % and the 30 s look costs ~3.3 %:
+    # 22 % passed before (18.7 > 16.5), the 20 % floor now refuses it.
+    s.vehicle.telemetry = at(22.0)
+    assert not sim.coord._battery_ok_for_trip(s, home)
     s.vehicle.telemetry = at(60.0)
     assert sim.coord._battery_ok_for_trip(s, home)
 
