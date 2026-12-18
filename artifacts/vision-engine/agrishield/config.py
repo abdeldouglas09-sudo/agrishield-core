@@ -317,6 +317,10 @@ class DroneConfig:
     # connection to ArduPilot SITL ("tcp:127.0.0.1:5760") or to the mock
     # autopilot (python -m agrishield.mock_autopilot -> "udpin:0.0.0.0:14550").
     sim_connection: str = ""
+    # Airframe + battery profile (profiles/<name>.yaml, safety review item 8):
+    # f450-4s-prototype (Phase 1 F450) or 6s-standard. Production refuses to
+    # launch with no profile or an unmeasured one (decision 3).
+    profile: str = ""
 
 
 @dataclass
@@ -334,6 +338,10 @@ class SafetyConfig:
     # Failsafes (see failsafe.py). GUESS: defaults sized for a ~25 min quad; tune after test flights.
     land_battery_pct: float = 15.0     # land in place at or below this
     return_reserve_pct: float = 8.0    # battery kept on top of the computed need to fly home
+    # Safety review item 8: the return threshold is never below this, whatever
+    # the computed need and rtl_battery_pct say (provisional 20 %, until the
+    # battery is measured).
+    min_return_reserve_pct: float = 20.0
     wind_margin: float = 0.3           # +30% energy on the way home for headwind
     fallback_drain_pct_per_min: float = 4.0  # used until the real drain has been measured in flight
     max_alt_m: float = 120.0           # above home (120 m ~ 400 ft, FAA Part 107)
@@ -769,6 +777,8 @@ def validate(cfg: AppConfig, base_dir: Path | None = None) -> None:
         raise ConfigError("safety.rtl_battery_pct must be lower than safety.min_battery_pct")
     if not cfg.safety.land_battery_pct < cfg.safety.rtl_battery_pct:
         raise ConfigError("safety.land_battery_pct must be lower than safety.rtl_battery_pct")
+    if not 0 < cfg.safety.min_return_reserve_pct < cfg.safety.min_battery_pct:
+        raise ConfigError("safety.min_return_reserve_pct must be above 0 and below min_battery_pct")
     if any(len(z) < 3 or any(len(pt) != 2 for pt in z) for z in cfg.safety.exclusion_zones):
         raise ConfigError("safety.exclusion_zones: each zone needs 3+ [lat, lon] points")
     for k in ("max_position_age_s", "max_battery_age_s", "max_gps_age_s"):

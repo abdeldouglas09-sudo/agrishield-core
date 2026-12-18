@@ -196,6 +196,19 @@ def test_unmeasured_profile_blocks_production_launch(monkeypatch):
     assert ok, why
 
 
+def test_measured_profile_may_launch_in_production(monkeypatch, tmp_path):
+    from agrishield import profiles
+
+    monkeypatch.setenv("AGRISHIELD_PROFILE_DIR", str(tmp_path))
+    (tmp_path / "logged.yaml").write_text("name: logged\nversion: 2\nmeasured: true\nmeasured_on: '2026-12-18'\n"
+                                          "source_log: flight-12.bin\nbattery: {cells: 4, capacity_mah: 3300}\n")
+    assert profiles.production_problem("logged") == ""
+    (tmp_path / "half.yaml").write_text("name: half\nversion: 1\nmeasured: true\n"
+                                        "battery: {cells: 4, capacity_mah: 3300}\n")
+    assert "source_log" in profiles.production_problem("half")       # "measured" needs evidence
+    assert profiles.production_problem("../etc/passwd")
+
+
 def test_fleet_does_not_launch_unmeasured_profile_in_production(monkeypatch):
     monkeypatch.setenv("AGRISHIELD_ENV", "production")
     cfg = load_fleet_config({"boundary": square(0, 0, 300), "max_drones": 2, "profile": "6s-standard"})

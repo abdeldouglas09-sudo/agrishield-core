@@ -1,0 +1,30 @@
+# AgriShield airframe + battery profile (safety review item 8).
+# NOT MEASURED: every performance number below is an estimate. Production
+# (AGRISHIELD_ENV=production) refuses to launch with an unmeasured profile
+# (decision 3, Abdel 2026-12-17). Fill in from logged flights, set
+# measured: true, measured_on and source_log, and bump version.
+name: f450-4s-prototype
+version: 1
+measured: false
+measured_on: ""
+source_log: ""
+airframe:
+  frame: F450 quad
+  motors: 2212 920KV
+  autopilot: H743 ArduPilot
+  all_up_weight_g: null        # weigh it with battery and cameras
+battery:
+  chemistry: LiPo
+  cells: 4
+  capacity_mah: 3300
+  # Per-cell voltage -> remaining %, under cruise load. Placeholder LiPo
+  # curve: replace with a logged discharge curve.
+  discharge_curve: [[4.20, 100], [3.95, 75], [3.80, 50], [3.70, 25], [3.50, 5]]
+  min_cell_v: 3.5
+  max_cell_v: 4.2
+performance:
+  cruise_speed_ms: 8.0         # estimate
+  endurance_min: 11.0          # estimate: 3300 mAh 4S on a ~1.3 kg F450
+  reserve_pct: 20.0
+  charge_pct_per_min: 1.5      # estimate (1C charge)
+notes: Phase 1 prototype (Abdel, 2026-12-14).

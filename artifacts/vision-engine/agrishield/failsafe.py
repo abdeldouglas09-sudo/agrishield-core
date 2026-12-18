@@ -206,7 +206,7 @@ def check(
         dist = haversine_m(home[0], home[1], t.lat, t.lon) if home and t.lat is not None else 0.0
         track = bearing_deg(t.lat, t.lon, home[0], home[1]) if home and t.lat is not None and dist > 1 else None
         need = return_need_pct(dist, t.rel_alt_m, safety, speed_ms, drain_pct_s, resilience=resilience, track_deg=track)
-        threshold = max(safety.rtl_battery_pct, need)
+        threshold = max(safety.rtl_battery_pct, safety.min_return_reserve_pct, need)
         if t.battery_pct <= threshold:
             return Decision(
                 "rtl", "low_battery",

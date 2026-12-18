@@ -45,6 +45,9 @@ from typing import Callable
 
 from .. import failsafe
 from ..config import SafetyConfig
+from .. import profiles
+from ..runtime_env import is_production
+from ..telemetry_validity import problems as telemetry_problems
 from ..vehicle import CONFIRMS, Vehicle, send_mode
 from . import energy, handover, herding
 from .config import FleetConfig
@@ -157,6 +160,7 @@ class FleetCoordinator:
         self._ever_covered: set[str] = set()
         self.weather = weather              # agrishield.weather.WeatherGate or None
         self.weather_state = "ok"
+        self._profile_warned = False
         self.perimeter: PerimeterPlan | None = None
         if cfg.patrol.mode == "perimeter":
             self.perimeter = plan_perimeter(self.plan.boundary, self.plan.home, self.spec, cfg.patrol,
@@ -292,7 +296,10 @@ class FleetCoordinator:
                 d.update(battery_pct=t.battery_pct, lat=t.lat, lon=t.lon, alt_m=t.rel_alt_m, mode=t.mode,
                          connected=t.connected, armed=t.armed, heading_deg=t.heading_deg,
                          groundspeed_ms=t.groundspeed_ms, gps_fix=t.gps_fix, gps_sats=t.gps_sats,
-                         battery_temp_c=getattr(t, "battery_temp_c", None), kind=s.vehicle.kind)
+                         battery_temp_c=getattr(t, "battery_temp_c", None), kind=s.vehicle.kind,
+                         # Item 8: simulated charging is never mistaken for a real battery reading.
+                         charge_source="simulated" if s.vehicle.kind in ("sim", "stepped-sim") else "telemetry",
+                         battery_age_s=getattr(t, "battery_age_s", None))
                 out["drones"].append(d)
             if self.herd:
                 lat, lon = self.frame.to_latlon(*self.herd.pos)
@@ -697,9 +704,13 @@ class FleetCoordinator:
         sec = self.sectors.get(s.sector) if s.sector else None
         station = sec.station if sec else pos
         ws, wd = self._wind(s)
-        return handover.thresholds(pos, station, self.plan.home, self.spec, overlap_s=self.cfg.handover_overlap_s,
-                                   wind_speed_ms=ws, wind_from_deg=wd,
-                                   battery_temp_c=getattr(s.vehicle.telemetry(), "battery_temp_c", None))
+        th = handover.thresholds(pos, station, self.plan.home, self.spec, overlap_s=self.cfg.handover_overlap_s,
+                                 wind_speed_ms=ws, wind_from_deg=wd,
+                                 battery_temp_c=getattr(s.vehicle.telemetry(), "battery_temp_c", None))
+        # Safety review item 8: provisional floors until the battery is measured.
+        leave = max(th.must_leave_pct, self.cfg.min_return_reserve_pct)
+        call = min(100.0, max(th.call_relief_pct, self.cfg.min_handover_pct, leave))
+        return handover.Thresholds(leave, call, th.relief_eta_s)
 
     def _battery_ok_for_herd(self, s: Slot) -> bool:
         pos = self._pos(s)
@@ -714,6 +725,13 @@ class FleetCoordinator:
     def _ready(self, s: Slot) -> bool:
         t = s.vehicle.telemetry()
         if not t.connected or t.armed or t.lat is None or t.gps_fix < 3:
+            return False
+        # Safety review item 8: readiness needs a fresh, valid battery reading
+        # (never "time on the charger"): a stale or impossible number is not ready.
+        age = getattr(t, "battery_age_s", None)
+        if age is not None and not age <= self.safety.max_battery_age_s:
+            return False
+        if any(r.startswith("battery") for _, r in telemetry_problems(t, self.safety, need_position=False)):
             return False
         return not energy.launch_blockers(self.spec, t.battery_pct, getattr(t, "battery_temp_c", None))
 
@@ -838,7 +856,16 @@ class FleetCoordinator:
     # ── Weather, perimeter patrols, verify looks ─────────────────────────────
 
     def _launch_allowed(self) -> bool:
-        return self.weather_state not in ("no_launch", "recall")
+        if self.weather_state in ("no_launch", "recall"):
+            return False
+        if is_production():
+            why = profiles.production_problem(self.cfg.profile)
+            if why:   # safety review item 8 / decision 3
+                if not self._profile_warned:
+                    self._profile_warned = True
+                    self._event("plan_warning", None, f"launch blocked: {why}")
+                return False
+        return True
 
     def _weather_step(self) -> None:
         if self.weather is None:

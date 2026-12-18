@@ -1,0 +1,27 @@
+# AgriShield airframe + battery profile (safety review item 8).
+# NOT MEASURED: these are the old DroneSpec GUESS values (~5 kg custom quad
+# on 6S Li-ion). Production refuses to launch with an unmeasured profile
+# (decision 3, Abdel 2026-12-17).
+name: 6s-standard
+version: 1
+measured: false
+measured_on: ""
+source_log: ""
+airframe:
+  frame: custom quad (~5 kg)
+  motors: ""
+  autopilot: ArduPilot
+  all_up_weight_g: 5000
+battery:
+  chemistry: Li-ion
+  cells: 6
+  capacity_mah: 10000
+  discharge_curve: [[4.15, 100], [3.80, 70], [3.60, 45], [3.40, 20], [3.00, 5]]
+  min_cell_v: 3.0
+  max_cell_v: 4.2
+performance:
+  cruise_speed_ms: 10.0
+  endurance_min: 30.0
+  reserve_pct: 15.0
+  charge_pct_per_min: 2.0
+notes: Fleet planning default (fleet/config.py DroneSpec).
