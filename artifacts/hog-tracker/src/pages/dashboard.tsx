@@ -73,7 +73,7 @@ export default function Dashboard() {
           <CardContent className="p-4 flex items-center justify-between">
             <div>
               <p className="text-xs text-muted-foreground uppercase tracking-wider">Drone Battery</p>
-              {droneLoading ? <Skeleton className="h-8 w-16 mt-1" /> : <p className="text-2xl font-bold text-primary">{drone?.batteryLevel || 0}%</p>}
+              {droneLoading ? <Skeleton className="h-8 w-16 mt-1" /> : <p className={drone?.stale ? "text-2xl font-bold text-muted-foreground" : "text-2xl font-bold text-primary"} title={drone?.stale ? "stale or cached value" : undefined}>{drone?.batteryLevel != null ? `${drone.batteryLevel.toFixed(0)}%` : "—"}{drone?.stale ? " (stale)" : ""}</p>}
             </div>
             <Battery className="w-8 h-8 text-primary/50" />
           </CardContent>

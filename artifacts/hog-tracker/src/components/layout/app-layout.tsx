@@ -2,6 +2,7 @@ import { Link, useLocation } from "wouter";
 import { LayoutDashboard, Crosshair, History, List, RadioTower, Activity, Map, Cpu, Video, ScanEye, BrainCircuit } from "lucide-react";
 import { useOperator } from "@/lib/auth";
 import { cn } from "@/lib/utils";
+import { DataOriginBadge } from "@/components/data-origin-badge";
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -32,10 +33,7 @@ export function AppLayout({ children }: AppLayoutProps) {
           <Activity className="w-6 h-6 text-primary" />
           <div>
             <h1 className="font-bold text-sm tracking-wider uppercase">Wild Hog Tracker</h1>
-            <div className="text-[10px] text-muted-foreground uppercase flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
-              System Online
-            </div>
+            <DataOriginBadge />
           </div>
         </div>
 
