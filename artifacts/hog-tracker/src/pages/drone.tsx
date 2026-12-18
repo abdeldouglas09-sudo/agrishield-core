@@ -161,7 +161,7 @@ export default function Drone() {
                 ) : (
                   <div className="divide-y divide-border/50">
                     {commands?.map(cmd => (
-                      <div key={cmd.id} data-testid="command-row" data-status={cmd.status} className="p-3 hover:bg-muted/10 font-mono text-xs space-y-1">
+                      <div key={cmd.id} data-testid="command-row" data-id={cmd.id} data-status={cmd.status} className="p-3 hover:bg-muted/10 font-mono text-xs space-y-1">
                         <div className="flex justify-between items-center">
                           <div className="flex gap-4">
                             <span className="text-muted-foreground">{format(new Date(cmd.createdAt), "HH:mm:ss")}</span>
