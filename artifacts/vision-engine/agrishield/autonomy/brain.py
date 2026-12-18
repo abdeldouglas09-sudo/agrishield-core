@@ -149,6 +149,8 @@ class TacticalBrain:
                         self.log.add("safety", f"{s.label} seen: {r:.0f} m protection buffer; " + "; ".join(why[1:]),
                                      conf, label=s.label, verdict=verdict, radius_m=r)
             self.buffers = [b for b in self.buffers if now - b.seen <= self.tx.buffer_ttl_s]
+            # Item 6: prune before matching, so a long-gone group cannot absorb a new sighting.
+            self.tracker.prune(now, max(self.cfg.lost_after_s * 3, 60.0))
             touched = self.tracker.update(hogs, now)
             for snd in touched:
                 if ("classify", snd.id) not in self._explained:
@@ -183,6 +185,24 @@ class TacticalBrain:
             self.target_id = top.sounder_id
             return True
         return False
+
+    def track_point(self, s: Sighting, max_jump_m: float, lost_after_s: float) -> bool | None:
+        """Safety review item 6: a single-point fix is a position update of the
+        current target (one target representation, owned here). None = no
+        target yet (feed it with observe()); False = rejected as a jump."""
+        with self._lock:
+            tgt = self.target()
+            if tgt is None:
+                return None
+            xy = self.frame.to_xy(s.lat, s.lon)
+            if dist(xy, tgt.pos) > max_jump_m and s.t - tgt.last_seen < lost_after_s:
+                self.log.add("target", f"ignored a fix {dist(xy, tgt.pos):.0f} m from group {tgt.id} "
+                                       f"(more than {max_jump_m:.0f} m in {s.t - tgt.last_seen:.0f} s)",
+                             None, dedupe_s=10.0, sounder=tgt.id)
+                return False
+            self.tracker.track_point(tgt, xy, s.t, s.confidence)
+            self.motions[tgt.id] = self.tracker.motion(tgt)
+            return True
 
     def target(self) -> Sounder | None:
         with self._lock:

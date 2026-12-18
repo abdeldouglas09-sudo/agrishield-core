@@ -41,8 +41,6 @@ from .behavior_texas import Sighting, kind_of
 from .brain import ExplainLog, TacticalBrain
 from .config import AutonomyConfig
 
-# A camera scene with hogs this recent (mission s) owns the brain's sounder membership.
-SCENE_FRESH_S = 3.0
 
 PHASES = ("patrol", "autonomous_intercept", "target_verify", "deterrence", "search")
 
@@ -123,7 +121,6 @@ class Pursuit:
                                        protected_xy=self.protected_xy, gate=gate, log=explain,
                                        habituation=habituation)
         self.drone_speed_ms = cfg.intercept_speed_ms
-        self._scene_at: float | None = None   # mission time of the last scene with hogs in it
 
     # ── Inputs ────────────────────────────────────────────────────────────────
 
@@ -138,7 +135,23 @@ class Pursuit:
         return {"track_confirm_s": self.cfg.track_confirm_s, "search_radius_m": self.cfg.search_radius_m}
 
     def observe(self, obs: Observation) -> bool:
-        """A new position estimate. False if it was rejected as an implausible jump."""
+        """A new position estimate. False if it was rejected as an implausible jump.
+
+        Safety review item 6: with the tactical brain on, the brain owns the one
+        target. A single-point fix is a position update of that target (its
+        members from the last full scene are kept, the jump gate is inside the
+        brain), and the pursuit track is always read back from the brain, so the
+        two can never disagree (the review found 103-111 m between them)."""
+        if self.brain is not None:
+            s = Sighting("wild boar", obs.lat, obs.lon, obs.seen_at, obs.confidence, obs.source)
+            r = self.brain.track_point(s, self.cfg.max_target_jump_m, self.cfg.lost_after_s)
+            if r is False:
+                self.state.rejected_jumps += 1
+                return False
+            if r is None:
+                self.brain.observe([s], obs.seen_at)
+            self._sync_from_brain(obs)
+            return True
         last = self.state.last
         if last is not None and haversine_m(last.lat, last.lon, obs.lat, obs.lon) > self.cfg.max_target_jump_m:
             # Accept the jump only once the old track has gone stale.
@@ -146,15 +159,17 @@ class Pursuit:
                 self.state.rejected_jumps += 1
                 return False
         self.state.last = obs
-        # A bare single-point fix only reaches the brain when no full scene came
-        # in recently: otherwise it would replace the sounder's members (8 hogs
-        # with sizes) by one point and break adults / piglets, cohesion and the
-        # lead estimate. Found running tools/demo_texas_hog_mission.py on SITL.
-        scene_fresh = self._scene_at is not None and obs.seen_at - self._scene_at <= SCENE_FRESH_S
-        if self.brain is not None and not scene_fresh:
-            self.brain.observe([Sighting("wild boar", obs.lat, obs.lon, obs.seen_at, obs.confidence, obs.source)],
-                               obs.seen_at)
         return True
+
+    def _sync_from_brain(self, fallback: Observation | None = None) -> None:
+        tgt = self.brain.target() if self.brain is not None else None
+        if tgt is None:
+            if fallback is not None:
+                self.state.last = fallback
+            return
+        lat, lon = self.frame.to_latlon(*tgt.pos)
+        conf = max(tgt.best_conf, fallback.confidence if fallback is not None else 0.0)
+        self.state.last = Observation(lat, lon, tgt.last_seen, conf, "brain")
 
     def observe_scene(self, sightings: list[Sighting], now: float) -> None:
         """Every located sighting of the moment (hogs, livestock, dogs, people).
@@ -165,24 +180,9 @@ class Pursuit:
                 best = max(hogs, key=lambda s: s.confidence)
                 self.observe(Observation(best.lat, best.lon, best.t, best.confidence, best.source))
             return
-        if any(kind_of(x.label) == "hog" for x in sightings):
-            self._scene_at = now
-        switched = self.brain.observe(sightings, now)
-        tgt = self.brain.target()
-        if tgt is None or tgt.last_seen < now - 1e-6 and not switched:
-            return
-        lat, lon = self.frame.to_latlon(*tgt.pos)
-        obs = Observation(lat, lon, tgt.last_seen, tgt.best_conf, "brain")
-        if switched:
-            self.state.last = obs            # a deliberate target switch is not a "jump"
-        else:
-            self.state.last = obs if self.state.last is None else self.state.last
-            last = self.state.last
-            if haversine_m(last.lat, last.lon, lat, lon) <= self.cfg.max_target_jump_m \
-                    or obs.seen_at - last.seen_at >= self.cfg.lost_after_s:
-                self.state.last = obs
-            else:
-                self.state.rejected_jumps += 1
+        self.brain.observe(sightings, now)
+        if self.brain.target() is not None:
+            self._sync_from_brain()
 
     # ── Geometry ──────────────────────────────────────────────────────────────
 
