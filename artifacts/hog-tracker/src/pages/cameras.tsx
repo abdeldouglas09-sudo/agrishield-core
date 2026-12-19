@@ -360,7 +360,10 @@ function CameraCard({ camera, onDeleted }: { camera: any; onDeleted: () => void 
         </div>
 
         {/* Snapshot URL truncated */}
-        <div className="text-[10px] font-mono text-muted-foreground truncate">{camera.streamUrl}</div>
+        {/* Item 10: the server only ever sends the URL with the password replaced by *** */}
+        <div className="text-[10px] font-mono text-muted-foreground truncate" title={camera.hasCredentials ? "password stored on the server, never shown" : undefined}>
+          {camera.hasCredentials ? "🔒 " : ""}{camera.streamUrlRedacted ?? camera.streamUrl}
+        </div>
 
         {/* Error */}
         {snapError && (

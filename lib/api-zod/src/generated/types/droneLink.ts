@@ -5,6 +5,7 @@
  * Wild Hog Tracker API
  * OpenAPI spec version: 0.1.0
  */
+import type { DroneLinkDataOrigin } from './droneLinkDataOrigin';
 import type { DroneLinkFailsafe } from './droneLinkFailsafe';
 import type { DroneLinkLink } from './droneLinkLink';
 import type { DroneLinkMission } from './droneLinkMission';
@@ -16,6 +17,18 @@ export interface DroneLink {
   engineError?: string | null;
   /** @nullable */
   droneType?: string | null;
+  dataOrigin?: DroneLinkDataOrigin;
+  /**
+     * standalone | fleet | off (who flies the drone in the engine)
+     * @nullable
+     */
+  controller?: string | null;
+  /** @nullable */
+  positionAgeS?: number | null;
+  /** @nullable */
+  batteryAgeS?: number | null;
+  /** @nullable */
+  gpsAgeS?: number | null;
   connected: boolean;
   /** @nullable */
   armed?: boolean | null;

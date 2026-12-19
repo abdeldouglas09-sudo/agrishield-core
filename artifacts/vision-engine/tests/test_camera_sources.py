@@ -287,3 +287,14 @@ def test_stream_that_keeps_sending_the_same_picture_is_caught(tmp_path):
     finally:
         r.stop()
         srv.kill()
+
+
+def test_redact_hides_passwords_that_contain_at_signs_and_colons():
+    """Safety review item 10: the old regex left 'ss:w0rd' visible for a password with '@'."""
+    from agrishield.camera import redact
+
+    out = redact("rtsp://admin:p@ss:w0rd@10.0.0.5:554/stream1")
+    assert "p@ss" not in out and "w0rd" not in out and "ss:" not in out
+    assert out.endswith("@10.0.0.5:554/stream1") and out.startswith("rtsp://admin:")
+    assert redact("rtsp://10.0.0.5/stream1") == "rtsp://10.0.0.5/stream1"
+    assert redact("0") == "0" and redact("/dev/video2") == "/dev/video2"

@@ -6,12 +6,19 @@
  * OpenAPI spec version: 0.1.0
  */
 
+/**
+ * requested (sent to the engine), acknowledged (engine accepted it), confirmed (telemetry shows it), rejected (engine or autopilot refused), timed_out (accepted but never confirmed), failed (no answer). pending / executed are legacy values on old rows.
+ */
 export type DroneCommandStatus = typeof DroneCommandStatus[keyof typeof DroneCommandStatus];
 
 
 export const DroneCommandStatus = {
   pending: 'pending',
+  requested: 'requested',
   acknowledged: 'acknowledged',
+  confirmed: 'confirmed',
+  rejected: 'rejected',
+  timed_out: 'timed_out',
   executed: 'executed',
   failed: 'failed',
 } as const;

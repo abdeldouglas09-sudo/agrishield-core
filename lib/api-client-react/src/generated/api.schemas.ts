@@ -78,6 +78,10 @@ export interface Camera {
   visionEnabled: boolean;
   /** @nullable */
   visionEnabledAt?: string | null;
+  /** A user name / password is stored for this stream (never returned). */
+  hasCredentials?: boolean;
+  /** The stream URL with any password replaced by ***. streamUrl carries the same value. */
+  streamUrlRedacted?: string;
   createdAt: string;
 }
 
@@ -182,6 +186,28 @@ export const DroneStatusTrackingMode = {
   orbit: 'orbit',
 } as const;
 
+export type DroneStatusOrigin = typeof DroneStatusOrigin[keyof typeof DroneStatusOrigin];
+
+
+export const DroneStatusOrigin = {
+  simulation: 'simulation',
+  sitl: 'sitl',
+  real: 'real',
+  none: 'none',
+  unknown: 'unknown',
+} as const;
+
+export interface TelemetryAges {
+  /** @nullable */
+  positionS?: number | null;
+  /** @nullable */
+  batteryS?: number | null;
+  /** @nullable */
+  gpsS?: number | null;
+  /** @nullable */
+  heartbeatS?: number | null;
+}
+
 export interface DroneStatus {
   id: number;
   isConnected: boolean;
@@ -200,6 +226,17 @@ export interface DroneStatus {
   /** @nullable */
   heading?: number | null;
   lastUpdated: string;
+  /** True when the engine is unreachable and these are the last values stored in the database. */
+  cached?: boolean;
+  /** True when cached, disconnected, or any stream is older than its limit. */
+  stale?: boolean;
+  /**
+     * Seconds since the values were live.
+     * @nullable
+     */
+  ageS?: number | null;
+  origin?: DroneStatusOrigin;
+  fieldAges?: TelemetryAges;
 }
 
 export type AiExplanationData = { [key: string]: unknown };
@@ -386,6 +423,17 @@ export interface DroneModel {
   missing: string[];
 }
 
+export type DroneLinkDataOrigin = typeof DroneLinkDataOrigin[keyof typeof DroneLinkDataOrigin];
+
+
+export const DroneLinkDataOrigin = {
+  simulation: 'simulation',
+  sitl: 'sitl',
+  real: 'real',
+  none: 'none',
+  unknown: 'unknown',
+} as const;
+
 /**
  * @nullable
  */
@@ -408,6 +456,18 @@ export interface DroneLink {
   engineError?: string | null;
   /** @nullable */
   droneType?: string | null;
+  dataOrigin?: DroneLinkDataOrigin;
+  /**
+     * standalone | fleet | off (who flies the drone in the engine)
+     * @nullable
+     */
+  controller?: string | null;
+  /** @nullable */
+  positionAgeS?: number | null;
+  /** @nullable */
+  batteryAgeS?: number | null;
+  /** @nullable */
+  gpsAgeS?: number | null;
   connected: boolean;
   /** @nullable */
   armed?: boolean | null;
@@ -477,12 +537,19 @@ export interface DroneCommandInput {
   parameters?: string;
 }
 
+/**
+ * requested (sent to the engine), acknowledged (engine accepted it), confirmed (telemetry shows it), rejected (engine or autopilot refused), timed_out (accepted but never confirmed), failed (no answer). pending / executed are legacy values on old rows.
+ */
 export type DroneCommandStatus = typeof DroneCommandStatus[keyof typeof DroneCommandStatus];
 
 
 export const DroneCommandStatus = {
   pending: 'pending',
+  requested: 'requested',
   acknowledged: 'acknowledged',
+  confirmed: 'confirmed',
+  rejected: 'rejected',
+  timed_out: 'timed_out',
   executed: 'executed',
   failed: 'failed',
 } as const;
@@ -492,7 +559,12 @@ export interface DroneCommand {
   command: string;
   /** @nullable */
   parameters?: string | null;
+  /** requested (sent to the engine), acknowledged (engine accepted it), confirmed (telemetry shows it), rejected (engine or autopilot refused), timed_out (accepted but never confirmed), failed (no answer). pending / executed are legacy values on old rows. */
   status: DroneCommandStatus;
+  /** @nullable */
+  outcome?: string | null;
+  /** @nullable */
+  operator?: string | null;
   createdAt: string;
 }
 

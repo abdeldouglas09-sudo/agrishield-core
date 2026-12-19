@@ -9,6 +9,14 @@ import { RadioTower, Crosshair, Home, ArrowDownCircle, OctagonX, PowerOff } from
 import { useToast } from "@/hooks/use-toast";
 import { FleetPanel } from "@/components/fleet-panel";
 import { EmergencyStop } from "@/components/emergency-stop";
+import { staleText } from "@/components/data-origin-badge";
+import { cn } from "@/lib/utils";
+
+// Item 10: what each command actually did (telemetry-confirmed, refused, ...).
+const STATUS_TONE: Record<string, string> = {
+  confirmed: "text-primary", executed: "text-primary", acknowledged: "text-secondary", requested: "text-secondary",
+  pending: "text-secondary", rejected: "text-destructive", failed: "text-destructive", timed_out: "text-amber-400",
+};
 
 export default function Drone() {
   const { data: drone, isLoading: droneLoading } = useGetDroneStatus({
@@ -38,7 +46,7 @@ export default function Drone() {
       {
         onSuccess: () => {
           queryClient.invalidateQueries({ queryKey: getListDroneCommandsQueryKey() });
-          toast({ title: "Command accepted", description: `${command.toUpperCase()} accepted by the drone.` });
+          toast({ title: "Command acknowledged", description: `${command.toUpperCase()} taken by the flight engine; the history shows when telemetry confirms it.` });
         },
         onError: (err: unknown) => {
           queryClient.invalidateQueries({ queryKey: getListDroneCommandsQueryKey() });
@@ -153,14 +161,18 @@ export default function Drone() {
                 ) : (
                   <div className="divide-y divide-border/50">
                     {commands?.map(cmd => (
-                      <div key={cmd.id} className="flex justify-between items-center p-3 hover:bg-muted/10 font-mono text-xs">
-                        <div className="flex gap-4">
-                          <span className="text-muted-foreground">{format(new Date(cmd.createdAt), "HH:mm:ss")}</span>
-                          <span className="text-primary font-bold">{cmd.command.toUpperCase()}</span>
+                      <div key={cmd.id} data-testid="command-row" data-id={cmd.id} data-status={cmd.status} className="p-3 hover:bg-muted/10 font-mono text-xs space-y-1">
+                        <div className="flex justify-between items-center">
+                          <div className="flex gap-4">
+                            <span className="text-muted-foreground">{format(new Date(cmd.createdAt), "HH:mm:ss")}</span>
+                            <span className="text-primary font-bold">{cmd.command.toUpperCase()}</span>
+                            {cmd.operator && <span className="text-muted-foreground">{cmd.operator}</span>}
+                          </div>
+                          <span className={STATUS_TONE[cmd.status] ?? "text-secondary"}>
+                            [{cmd.status.replace("_", " ").toUpperCase()}]
+                          </span>
                         </div>
-                        <span className={cmd.status === 'executed' ? 'text-primary' : cmd.status === 'failed' ? 'text-destructive' : 'text-secondary'}>
-                          [{cmd.status.toUpperCase()}]
-                        </span>
+                        {cmd.outcome && <div className="text-[10px] text-muted-foreground break-words">{cmd.outcome}</div>}
                       </div>
                     ))}
                   </div>
@@ -180,6 +192,11 @@ export default function Drone() {
                 <div className="space-y-4"><Skeleton className="h-12 w-full" /><Skeleton className="h-12 w-full" /></div>
               ) : (
                 <>
+                  {staleText(drone) && (
+                    <div data-testid="telemetry-stale" className="bg-amber-500/10 border border-amber-500/30 text-amber-400 p-2 text-xs">
+                      {staleText(drone)}
+                    </div>
+                  )}
                   <div className="bg-black/40 p-3 border border-border/50">
                     <div className="text-[10px] text-muted-foreground uppercase mb-1">Link Status</div>
                     <div className={drone?.isConnected ? "text-primary font-bold text-lg" : "text-destructive font-bold text-lg"}>
@@ -204,7 +221,7 @@ export default function Drone() {
                     <div className="text-secondary font-bold text-lg uppercase">{drone?.trackingMode}</div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className={cn("grid grid-cols-2 gap-4", drone?.stale && "opacity-50")} data-testid="telemetry-values">
                     <div className="bg-black/40 p-3 border border-border/50">
                       <div className="text-[10px] text-muted-foreground uppercase mb-1">Battery</div>
                       <div className="text-foreground text-lg">{drone?.batteryLevel != null ? `${drone.batteryLevel.toFixed(0)}%` : "—"}</div>
@@ -223,7 +240,7 @@ export default function Drone() {
                     </div>
                   </div>
 
-                  <div className="bg-black/40 p-3 border border-border/50">
+                  <div className={cn("bg-black/40 p-3 border border-border/50", drone?.stale && "opacity-50")}>
                     <div className="text-[10px] text-muted-foreground uppercase mb-1">GPS Coordinates</div>
                     <div className="text-foreground text-sm">
                       {drone?.latitude?.toFixed(6)}, {drone?.longitude?.toFixed(6)}

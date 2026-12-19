@@ -52,6 +52,10 @@ export interface EngineTelemetry {
   battery_temp_c?: number | null;
   wind_speed_ms?: number | null;
   wind_dir_deg?: number | null;
+  /** Seconds since each safety-critical stream updated (engine safety review item 3). */
+  position_age_s?: number | null;
+  battery_age_s?: number | null;
+  gps_age_s?: number | null;
 }
 
 export interface EngineMission {
@@ -139,6 +143,10 @@ export interface EngineModelStatus {
 export interface EngineDroneStatus {
   enabled: boolean;
   type: "sim" | "mavlink" | "off";
+  /** standalone | fleet | off (engine PR 2a, item 7); absent on older engines. */
+  controller?: string;
+  /** simulation | sitl | real | none (engine PR 2a, item 7); absent on older engines. */
+  data_origin?: string | null;
   telemetry: EngineTelemetry | null;
   link: Record<string, unknown> | null;
   missions: { busy: boolean; mission: EngineMission | null; cooldown_s: number; history: EngineMission[] } | null;
