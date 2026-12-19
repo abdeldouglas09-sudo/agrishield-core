@@ -206,7 +206,7 @@ def check(
         dist = haversine_m(home[0], home[1], t.lat, t.lon) if home and t.lat is not None else 0.0
         track = bearing_deg(t.lat, t.lon, home[0], home[1]) if home and t.lat is not None and dist > 1 else None
         need = return_need_pct(dist, t.rel_alt_m, safety, speed_ms, drain_pct_s, resilience=resilience, track_deg=track)
-        threshold = max(safety.rtl_battery_pct, need)
+        threshold = max(safety.rtl_battery_pct, safety.min_return_reserve_pct, need)
         if t.battery_pct <= threshold:
             return Decision(
                 "rtl", "low_battery",
@@ -261,6 +261,7 @@ class FailsafeMonitor:
         time_scale: float = 1.0,
         period_s: float = 1.0,
         resilience=None,
+        startup_check: bool = False,
     ):
         self.v = vehicle
         self.safety = safety
@@ -275,6 +276,10 @@ class FailsafeMonitor:
         self._latched: set[str] = set()
         # Safety review item 4: the recovery command awaiting telemetry confirmation.
         self._pending: dict | None = None
+        # Item 7: the first connected telemetry tells whether the engine
+        # (re)started while the drone was already flying unsupervised.
+        self._first_contact = startup_check
+        self._pending_restart_note = False
         self._lost_since: float | None = None
         self._link_lost = False
         self._pilot = False
@@ -346,6 +351,12 @@ class FailsafeMonitor:
             if parked:
                 self._command("rtl")
 
+        restart = False
+        if self._first_contact:
+            self._first_contact = False
+            # Nobody owns this flight any more (engine crash / restart)?
+            restart = t.armed and t.rel_alt_m > 2.0 and t.mode == "GUIDED" and not self.mission_active()
+
         if not t.armed:
             self._latched.clear()
             self._pending = None
@@ -366,6 +377,8 @@ class FailsafeMonitor:
 
         d = check(t, home_of(t, self.safety), self.safety, self.return_speed_ms, self.drain.rate(),
                   resilience=self.resilience)
+        if restart:
+            self._after_restart(d)
         if d is None:
             for k in ("geofence", "geofence_predicted", "wind_abort", "gust_abort", "link_unstable"):
                 self._latched.discard(k)
@@ -382,6 +395,23 @@ class FailsafeMonitor:
         else:
             self._fire(d.kind, d.action, d.reason)
             self._command(d.action)
+        if self._pending_restart_note:
+            self._pending_restart_note = False
+            self._fire("engine_restart", "none",
+                       "النظام أُعيد تشغيله والدرون في الجو بدون مهمة: نظام الحماية يتولاه (" + d.kind + ")")
+
+    def _after_restart(self, d: "Decision | None") -> None:
+        """Item 7: the engine started while the drone was flying in GUIDED with
+        no mission. A failsafe decision (battery, fence) handles it right after
+        this; otherwise hold it where it is. Either way the operator is told."""
+        if d is not None:
+            self._pending_restart_note = True
+            return
+        hold = getattr(self.v, "hold", None)
+        ok = bool(hold() if hold is not None else self.v.set_mode("BRAKE"))
+        self._fire("engine_restart", "hold" if ok else "none",
+                   "النظام أُعيد تشغيله والدرون في الجو بدون مهمة: تثبيت في المكان، تحكم أو أعده يدوياً"
+                   + ("" if ok else " (الطيار الآلي رفض التثبيت)"))
 
     CONFIRM_S = 8.0
     RETRY_S = 5.0

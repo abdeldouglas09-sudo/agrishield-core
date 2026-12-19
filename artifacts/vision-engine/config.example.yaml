@@ -156,6 +156,9 @@ drone:
   # mavlink = real ArduPilot (ArduCopter) drone
   # off     = alerts only
   type: sim
+  # Airframe + battery profile from profiles/ (f450-4s-prototype, 6s-standard).
+  # Production (AGRISHIELD_ENV=production) needs a measured profile.
+  profile: ""
   # For a real drone:
   #   USB telemetry radio:  connection: /dev/ttyUSB0   (Windows: COM5), baud: 57600
   #   Via Mission Planner / MAVProxy UDP forward:  connection: udpin:0.0.0.0:14550

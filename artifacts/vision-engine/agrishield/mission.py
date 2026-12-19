@@ -31,7 +31,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
-from . import failsafe, failsafe_params, runtime_env, telemetry_validity
+from . import failsafe, failsafe_params, profiles, runtime_env, telemetry_validity
 from .autonomy.config import AutonomyConfig
 from .autonomy.behavior_texas import Sighting
 from .autonomy.brain import ExplainLog
@@ -305,6 +305,10 @@ class MissionRunner:
         bad = telemetry_validity.problems(t, self.safety)
         if bad:
             return False, "بيانات القياس غير صالحة: " + telemetry_validity.summary(bad)
+        if runtime_env.is_production():
+            why = profiles.production_problem(self.cfg.profile)
+            if why:   # safety review item 8 / decision 3
+                return False, "ملف الطائرة والبطارية غير مقاس (profile): " + why
         if t.lat is None or t.gps_fix < 3:
             return False, "الدرون بدون إشارة GPS كاملة (3D fix)"
         if t.gps_sats and t.gps_sats < self.safety.min_gps_sats:

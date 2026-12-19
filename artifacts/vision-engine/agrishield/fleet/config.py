@@ -16,6 +16,12 @@ class FleetConfigError(ValueError):
     pass
 
 
+# Engineering ceiling of the planner (sector geometry and tick loop were
+# exercised up to this many drones in simulation only). The deployment's own
+# validated ceiling is fleet.max_fleet_size (default 4).
+MAX_FLEET_SIZE = 16
+
+
 @dataclass
 class DroneSpec:
     """Performance of one airframe + battery. All GUESS values for a ~5 kg
@@ -76,7 +82,7 @@ class FleetConfig:
     # Run the fleet inside the main system (python -m agrishield). Off by
     # default: the single `drone:` section is used instead.
     enabled: bool = False
-    # The drones the running system connects to (1-4). Empty = max_drones sim drones.
+    # The drones the running system connects to (up to max_fleet_size). Empty = max_drones sim drones.
     drones: list[FleetDrone] = field(default_factory=list)
     # Farm boundary as [[lat, lon], ...] in order around the farm.
     boundary: list[list[float]] = field(default_factory=list)
@@ -85,7 +91,7 @@ class FleetConfig:
     # Launch / charging pad. Defaults to the boundary centroid.
     home_lat: float | None = None
     home_lon: float | None = None
-    # Drones available on this farm (1-4). v1 / Phase 1 is ONE drone (Abdel,
+    # Drones available on this farm (up to max_fleet_size). v1 / Phase 1 is ONE drone (Abdel,
     # 2026-12-17): default 1; `fleet_size` is accepted as the same setting.
     max_drones: int = 1
     target_response_s: float = 120.0       # worst-case time from alert to drone over target
@@ -94,10 +100,23 @@ class FleetConfig:
     # (North/East/South/West wedges, each touching the farm centre).
     four_sector_layout: str = "quadrants"
     # "continuous": only as many drones on duty as the spares can keep relieving.
-    # "max_response": up to 4 on duty for speed, accepting recharge gaps.
+    # "max_response": up to max_fleet_size on duty for speed, accepting recharge gaps.
     coverage_mode: str = "continuous"
     # Seconds the relief drone and the outgoing drone must both be on station.
     handover_overlap_s: float = 30.0
+    # Safety review item 8: floors under the computed thresholds (provisional,
+    # until the battery is measured). Relief is called at or above
+    # min_handover_pct, the drone heads home at or above min_return_reserve_pct.
+    min_handover_pct: float = 30.0
+    min_return_reserve_pct: float = 20.0
+    # Airframe + battery profile (profiles/<name>.yaml). Production refuses to
+    # launch with no profile or an unmeasured one (decision 3).
+    profile: str = ""
+    # Safety review item 9 / decision 4: the most drones this deployment has
+    # been validated for. max_drones / the drones list may not exceed it.
+    max_fleet_size: int = 4
+    # Charging pads / battery swap stations at the home pad. 0 = one per drone.
+    charging_pads: int = 0
     wind_speed_ms: float = 0.0             # used when telemetry has no wind estimate
     wind_from_deg: float = 0.0             # meteorological: direction wind blows FROM
     link_loss_s: float = 10.0
@@ -168,8 +187,15 @@ def load_fleet_config(data: dict | None) -> FleetConfig:
         raise FleetConfigError("fleet.four_sector_layout must be 'quadrants' or 'compass'")
     if cfg.coverage_mode not in ("continuous", "max_response"):
         raise FleetConfigError("fleet.coverage_mode must be 'continuous' or 'max_response'")
-    if not 1 <= cfg.max_drones <= 4:
-        raise FleetConfigError("fleet.max_drones must be 1-4")
+    if not 1 <= cfg.max_fleet_size <= MAX_FLEET_SIZE:
+        raise FleetConfigError(f"fleet.max_fleet_size must be 1-{MAX_FLEET_SIZE}")
+    if not 1 <= cfg.max_drones <= cfg.max_fleet_size:
+        raise FleetConfigError(f"fleet.max_drones must be 1-{cfg.max_fleet_size} (fleet.max_fleet_size, the "
+                               "validated ceiling for this deployment)")
+    if cfg.charging_pads < 0:
+        raise FleetConfigError("fleet.charging_pads must be 0 (one per drone) or more")
+    if not 0 < cfg.min_return_reserve_pct < cfg.min_handover_pct < cfg.spec.launch_min_pct:
+        raise FleetConfigError("fleet: need 0 < min_return_reserve_pct < min_handover_pct < spec.launch_min_pct")
     if cfg.patrol.mode not in ("sectors", "perimeter"):
         raise FleetConfigError("fleet.patrol.mode must be 'sectors' or 'perimeter'")
     if not 1.0 <= cfg.patrol.interval_min <= 240.0:
@@ -179,8 +205,8 @@ def load_fleet_config(data: dict | None) -> FleetConfig:
     ids = [d.id for d in cfg.drones]
     if len(ids) != len(set(ids)):
         raise FleetConfigError("fleet.drones: ids must be unique")
-    if len(cfg.drones) > 4:
-        raise FleetConfigError("fleet.drones: at most 4 drones")
+    if len(cfg.drones) > cfg.max_fleet_size:
+        raise FleetConfigError(f"fleet.drones: at most {cfg.max_fleet_size} drones (fleet.max_fleet_size)")
     for d in cfg.drones:
         if d.type not in ("sim", "mavlink"):
             raise FleetConfigError(f"fleet.drones '{d.id}': type must be 'sim' or 'mavlink'")

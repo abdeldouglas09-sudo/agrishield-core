@@ -418,7 +418,7 @@ class AgriShield:
             self.failsafe = FailsafeMonitor(
                 self.vehicle, cfg.safety, cfg.drone.cruise_speed_ms, self._on_failsafe,
                 mission_active=lambda: bool(self.missions and self.missions.busy), time_scale=time_scale,
-                resilience=self.resilience,
+                resilience=self.resilience, startup_check=True,
             )
         cache_dir = f"{cfg.storage.data_dir}/models"
         factory = detector_factory or (lambda: Detector(cfg.detector, cfg.watch, cache_dir))
@@ -1338,11 +1338,34 @@ class AgriShield:
             ],
         }
 
+    @property
+    def controller(self) -> str:
+        """Who flies the drone(s): "standalone" (MissionRunner + FailsafeMonitor +
+        brain, v1), "fleet" (FleetCoordinator) or "off" (detection only)."""
+        if self.fleet is not None:
+            return "fleet"
+        return "standalone" if self.vehicle is not None else "off"
+
+    @property
+    def data_origin(self) -> str:
+        """Where flight data comes from: "simulation" (built-in simulator),
+        "sitl" (MAVLink in simulation mode), "real" (MAVLink drone) or "none"."""
+        kinds = [self.vehicle.kind] if self.vehicle is not None else []
+        if self.fleet is not None:
+            kinds = [getattr(v, "kind", "sim") for v in self.fleet.vehicles.values()]
+        if not kinds:
+            return "none"
+        if all(k in ("sim", "stepped-sim") for k in kinds):
+            return "simulation"
+        return "sitl" if self.cfg.simulation else "real"
+
     def status(self) -> dict:
         drone = None
         if self.vehicle is not None:
             drone = {"type": self.vehicle.kind, **self.vehicle.telemetry().to_dict()}
         return {
+            "controller": self.controller,
+            "data_origin": self.data_origin,
             "simulation": self.cfg.simulation,
             "uptime_s": round(time.time() - self.started_at),
             "cameras": [p.status() for p in self.pipelines],

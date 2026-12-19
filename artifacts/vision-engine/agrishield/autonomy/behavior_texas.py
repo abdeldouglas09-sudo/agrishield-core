@@ -180,6 +180,10 @@ class Sounder:
     best_conf: float = 0.0
     thermal: bool = False
     counted: int = 0           # largest group count reported by a camera
+    # When each piece of evidence was last refreshed (item 6: evidence expires).
+    best_conf_at: float = 0.0
+    thermal_at: float = 0.0
+    counted_at: float = 0.0
 
     @property
     def pos(self) -> XY:
@@ -262,15 +266,44 @@ class SounderTracker:
                 snd.track.append((t, cx, cy))
             del snd.track[:-60]
             snd.last_seen = t
-            snd.best_conf = max(snd.best_conf, max(s.confidence for s, _ in c))
-            snd.thermal = snd.thermal or any(s.thermal for s, _ in c)
-            snd.counted = max([snd.counted] + [s.group or 0 for s, _ in c])
+            self._refresh_evidence(snd, [s for s, _ in c], t)
             touched.append(snd)
         return touched
+
+    def _refresh_evidence(self, snd: Sounder, seen: list[Sighting], t: float) -> None:
+        ttl = self.cfg.evidence_ttl_s
+        if t - snd.best_conf_at > ttl:
+            snd.best_conf = 0.0
+        if t - snd.thermal_at > ttl:
+            snd.thermal = False
+        if t - snd.counted_at > ttl:
+            snd.counted = 0
+        conf = max(s.confidence for s in seen)
+        if conf >= snd.best_conf:
+            snd.best_conf, snd.best_conf_at = conf, t
+        if any(s.thermal for s in seen):
+            snd.thermal, snd.thermal_at = True, t
+        group = max(s.group or 0 for s in seen)
+        if group and group >= snd.counted:
+            snd.counted, snd.counted_at = group, t
+
+    def track_point(self, snd: Sounder, xy: XY, t: float, confidence: float) -> None:
+        """A single-point position fix of a known group: moves its track, keeps
+        its members (the last full scene), refreshes nothing but confidence."""
+        if snd.track and t <= snd.track[-1][0]:
+            snd.track[-1] = (snd.track[-1][0], xy[0], xy[1])
+        else:
+            snd.track.append((t, xy[0], xy[1]))
+        del snd.track[:-60]
+        snd.last_seen = max(snd.last_seen, t)
+        if t - snd.best_conf_at > self.cfg.evidence_ttl_s or confidence >= snd.best_conf:
+            snd.best_conf, snd.best_conf_at = confidence, t
 
     def _match(self, p: XY, t: float) -> Sounder | None:
         best, best_d = None, float("inf")
         for s in self.sounders.values():
+            if t - s.last_seen > self.cfg.max_match_gap_s:
+                continue           # stale group: a new sighting is a new group, not its continuation
             dt = max(t - s.last_seen, 0.5)
             reach = self.cfg.cluster_radius_m + self.cfg.max_speed_ms * dt
             d = dist(p, s.pos)

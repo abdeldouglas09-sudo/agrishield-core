@@ -106,6 +106,9 @@ drone:
   type: mavlink
   connection: "${DRONE_PORT}"     # LR900-F on USB: COM5 on Windows, /dev/ttyUSB0 on Linux
   baud: 57600                   # LR900-F default air rate link to the laptop
+  # Airframe + battery profile (profiles/f450-4s-prototype.yaml). It is NOT
+  # measured yet, so AGRISHIELD_ENV=production refuses to launch until it is.
+  profile: f450-4s-prototype
   # target_sysid: 1
   # signing_key: ${MAVLINK_SIGNING_KEY}
   takeoff_alt_m: 25

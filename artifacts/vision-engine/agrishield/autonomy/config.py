@@ -35,6 +35,12 @@ class TexasConfig:
     cohesion_scale_m: float = 20.0        # rms spread at which cohesion reaches 0
     piglet_rel_size: float = 0.55         # smaller than this x the largest member: a piglet (GUESS)
     max_speed_ms: float = 13.5            # faster than ~30 mph is a wrong track (Mayer: 20-30 mph)
+    # Safety review item 6: a sounder not seen for longer than this is never
+    # matched again (a new sighting starts a new group), and evidence (best
+    # confidence, thermal confirmation, camera count) older than
+    # evidence_ttl_s is dropped instead of being kept as "max ever".
+    max_match_gap_s: float = 20.0
+    evidence_ttl_s: float = 60.0
 
     # ── Prediction
     horizon_s: float = 20.0               # predicted escape path length

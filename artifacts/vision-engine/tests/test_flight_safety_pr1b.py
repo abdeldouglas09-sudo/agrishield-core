@@ -233,7 +233,7 @@ def test_onboard_failsafe_parameters_are_verified():
     assert any("could not be read" in p for p in problems({k: v for k, v in good.items() if k != "FENCE_ACTION"}))
 
 
-def test_onboard_parameters_are_read_over_mavlink_and_block_production_launch(monkeypatch):
+def test_onboard_parameters_are_read_over_mavlink_and_block_production_launch(monkeypatch, tmp_path):
     import socket
 
     from agrishield.mock_autopilot import FakeAutopilot
@@ -253,8 +253,13 @@ def test_onboard_parameters_are_read_over_mavlink_and_block_production_launch(mo
         values = v.read_params(["FS_GCS_ENABLE", "BATT_FS_LOW_ACT"], timeout_s=5)
         assert values["FS_GCS_ENABLE"] == ap.params["FS_GCS_ENABLE"]
         monkeypatch.setenv("AGRISHIELD_ENV", "production")
+        # PR 2 item 8: production also needs a measured airframe/battery profile.
+        monkeypatch.setenv("AGRISHIELD_PROFILE_DIR", str(tmp_path))
+        (tmp_path / "bench-measured.yaml").write_text(
+            "name: bench-measured\nversion: 1\nmeasured: true\nmeasured_on: '2026-12-18'\n"
+            "source_log: test.bin\nbattery: {cells: 4, capacity_mah: 3300}\n")
         s = SafetyConfig(cooldown_s=0)
-        r = MissionRunner(GuardedVehicle(v, s), DroneConfig(takeoff_alt_m=20), s)
+        r = MissionRunner(GuardedVehicle(v, s), DroneConfig(takeoff_alt_m=20, profile="bench-measured"), s)
         tgt = MissionTarget(*destination(*HOME, 45, 100), "hog", "cam")
         ok, why = r._preflight(tgt)
         assert ok, why

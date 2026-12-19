@@ -278,6 +278,8 @@ def create_drone_router(shield: "AgriShield") -> APIRouter:
         failsafe = getattr(shield, "failsafe", None)
         return {
             "enabled": v is not None,
+            "controller": getattr(shield, "controller", "standalone" if v is not None else "off"),
+            "data_origin": getattr(shield, "data_origin", None),
             "type": v.kind if v is not None else "off",
             "telemetry": v.telemetry().to_dict() if v is not None else None,
             "link": v.link_health() if v is not None else None,

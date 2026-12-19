@@ -5,6 +5,8 @@
     3 drones  three 120-degree wedges (North, Southeast, Southwest)
     4 drones  quadrants NE / SE / SW / NW (default), or North / East / South /
               West wedges around the farm centre (four_sector_layout: compass)
+    5+ drones n equal wedges, up to fleet.max_fleet_size (validated
+              deployment ceiling, default 4; planner limit MAX_FLEET_SIZE)
 
 The smallest fleet whose worst-case response time and battery round trip fit
 is chosen; drones beyond that are relief spares for battery handover.
@@ -16,7 +18,7 @@ import math
 from dataclasses import dataclass, field
 
 from . import energy
-from .config import DroneSpec, FleetConfig
+from .config import MAX_FLEET_SIZE, DroneSpec, FleetConfig
 from .geometry import (
     M2_PER_ACRE, XY, LocalFrame, area, bearing, bounding_box, centroid, clip_wedge, closest_on_boundary,
     contains, dist,
@@ -29,6 +31,9 @@ SECTOR_LAYOUTS: dict[int, list[tuple[str, float]]] = {
     4: [("North", 0.0), ("East", 90.0), ("South", 180.0), ("West", 270.0)],
 }
 QUADRANTS = [("Northeast", 45.0), ("Southeast", 135.0), ("Southwest", 225.0), ("Northwest", 315.0)]
+COMPASS16 = ["North", "North-northeast", "Northeast", "East-northeast", "East", "East-southeast", "Southeast",
+             "South-southeast", "South", "South-southwest", "Southwest", "West-southwest", "West",
+             "West-northwest", "Northwest", "North-northwest"]
 MIN_ON_STATION_MIN = 5.0   # a sector the drone can only watch for less than this is not feasible
 
 
@@ -95,7 +100,16 @@ def _layout(n: int, boundary: list[XY], four: str = "quadrants") -> list[tuple[s
         if (x1 - x0) > (y1 - y0) * 1.001:
             return [("West", 270.0), ("East", 90.0)]
         return [("North", 0.0), ("South", 180.0)]
-    return SECTOR_LAYOUTS[n]
+    if n in SECTOR_LAYOUTS:
+        return SECTOR_LAYOUTS[n]
+    # Safety review item 9: more than 4 drones (fleet.max_fleet_size): n equal
+    # wedges around the farm centre, named by the nearest 16-point compass
+    # direction (unique up to 16 sectors), "Sector k" otherwise.
+    centres = [i * 360.0 / n for i in range(n)]
+    names = [COMPASS16[round(c / 22.5) % 16] for c in centres]
+    if len(set(names)) != n:
+        names = [f"Sector {i + 1}" for i in range(n)]
+    return list(zip(names, centres))
 
 
 def _station_for(poly: list[XY]) -> XY:
@@ -114,8 +128,8 @@ def _patrol_for(poly: list[XY], station: XY, inset: float = 0.15) -> list[XY]:
 def split_sectors(boundary: list[XY], n: int, frame: LocalFrame, home: XY, spec: DroneSpec,
                   wind_speed_ms: float = 0.0, wind_from_deg: float = 0.0,
                   four_layout: str = "quadrants") -> list[Sector]:
-    if not 1 <= n <= 4:
-        raise ValueError("1-4 sectors supported")
+    if not 1 <= n <= MAX_FLEET_SIZE:
+        raise ValueError(f"1-{MAX_FLEET_SIZE} sectors supported")
     apex = centroid(boundary)
     layout = _layout(n, boundary, four_layout)
     half = 180.0 / n if n > 1 else 180.0
@@ -162,8 +176,8 @@ def plan_fleet(cfg: FleetConfig, available: int | None = None) -> FleetPlan:
 
     coverage_mode "continuous" (default): never put more drones on duty than
     the fleet can keep relieving, even if that misses the response target.
-    "max_response": put up to 4 on duty for the fastest response and accept
-    gaps while they recharge.
+    "max_response": put up to fleet.max_fleet_size on duty for the fastest
+    response and accept gaps while they recharge.
     """
     pts = cfg.boundary_latlon()
     if len(pts) < 3:
@@ -175,7 +189,7 @@ def plan_fleet(cfg: FleetConfig, available: int | None = None) -> FleetPlan:
     warnings: list[str] = []
 
     options = {n: split_sectors(boundary, n, frame, home, cfg.spec, cfg.wind_speed_ms, cfg.wind_from_deg,
-                                cfg.four_sector_layout) for n in range(1, min(4, have) + 1)}
+                                cfg.four_sector_layout) for n in range(1, min(cfg.max_fleet_size, have) + 1)}
 
     def meets(secs: list[Sector]) -> bool:
         return all(s.feasible and s.worst_response_s <= cfg.target_response_s for s in secs)
@@ -217,5 +231,25 @@ def plan_fleet(cfg: FleetConfig, available: int | None = None) -> FleetPlan:
 
 def resplit(plan: FleetPlan, n: int, cfg: FleetConfig) -> list[Sector]:
     """Sectors for a different number of on-duty drones (e.g. one went home)."""
-    return split_sectors(plan.boundary, max(1, min(4, n)), plan.frame, plan.home, cfg.spec,
+    return split_sectors(plan.boundary, max(1, min(cfg.max_fleet_size, n)), plan.frame, plan.home, cfg.spec,
                          cfg.wind_speed_ms, cfg.wind_from_deg, cfg.four_sector_layout)
+
+
+def capacity_report(cfg: FleetConfig, plan: FleetPlan) -> dict:
+    """Safety review item 9: an honest capacity statement for this fleet size:
+    drones vs sectors on duty vs relief spares vs charging pads. Nothing here
+    is hidden in a plan that "looks" covered."""
+    drones = plan.active + plan.spares
+    pads = cfg.charging_pads or drones
+    warnings = list(plan.warnings)
+    if pads < drones:
+        warnings.append(f"charging: {pads} pad(s) for {drones} drones; drones landing together queue for a pad, "
+                        "which the plan does not model (expect longer recharge gaps)")
+    if plan.drones_for_continuous > drones:
+        warnings.append(f"uncovered time: continuous coverage needs {plan.drones_for_continuous} drones, have {drones}")
+    if plan.spares == 0 and drones > 1:
+        warnings.append("no relief spare: every battery swap leaves a sector uncovered")
+    return {"drones": drones, "max_fleet_size": cfg.max_fleet_size, "on_duty": plan.active, "spares": plan.spares,
+            "charging_pads": pads, "drones_for_continuous": plan.drones_for_continuous,
+            "drones_for_response_target": plan.drones_for_response_target,
+            "meets_response_target": plan.meets_response, "warnings": warnings}
